@@ -1,0 +1,249 @@
+desc:Vibe Color Visualizer
+// version: 19
+// tags: visualization
+
+slider1:-6<-60,60,1>Expansion
+slider2:1<0.10,4,0.01>Density
+slider3:0.1<0.1,8,0.01>Thickness
+slider4:1<0.1,3,0.01>Brightness
+slider5:0<0,4,1{Clean,Industrial,Granular,Dotplot,Stacked}>Mode
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+@init
+ext_tail_size=-1;
+tabsize=40;
+tab=0;
+i=0;
+ext_noinit=1;
+!hasinit ? loop(tabsize,
+  tab[i]=(i+1)/tabsize;
+  tab[tabsize+i]=-(i+1)/tabsize;
+  i+=1;
+);
+hasinit=1;
+last_a=-1;
+
+histbuf=1000000;
+histpos=0;
+histsize=1000;
+
+// rainbow hue
+hue = 0;
+
+// HSV → RGB
+function hsv_to_rgb(h, s, v)(
+  h *= 6;
+  i = floor(h);
+  f = h - i;
+  p = v * (1 - s);
+  q = v * (1 - s * f);
+  t = v * (1 - s * (1 - f));
+  i == 0 ? (r=v; g=t; b=p);
+  i == 1 ? (r=q; g=v; b=p);
+  i == 2 ? (r=p; g=v; b=t);
+  i == 3 ? (r=p; g=q; b=v);
+  i == 4 ? (r=t; g=p; b=v);
+  i == 5 ? (r=v; g=p; b=q);
+  r; g; b;
+);
+
+@slider
+dpos = 10^(slider1/20);
+
+@sample
+histbuf[histpos]          = spl0;
+histbuf[histpos+histsize] = spl1;
+
+env = env*0.99 + max(abs(spl0),abs(spl1))*0.01;
+
+histbuf[histpos+histsize*2] = spl0 * env*dpos;
+histbuf[histpos+histsize*3] = spl1 * env*dpos;
+
+spl0;
+spl1;
+
+histpos+=1;
+histpos >= histsize ? histpos=0;
+
+@gfx 400 400
+
+sz=min(gfx_w,gfx_h);
+top = (gfx_h-sz)*0.5;
+left = (gfx_w-sz)*0.5;
+right=gfx_w-left;
+bottom=gfx_h-top;
+
+// editable transfer curve (only drawn while mouse is down)
+mouse_cap ? (
+    gv=(gfx_h*0.5-mouse_y)*2.0/sz;
+    gv<-1?gv=-1:gv>1?gv=1;
+
+    mouse_x > gfx_w*0.5 ? (
+      a=((mouse_x - gfx_w*0.5)*tabsize/(sz*0.5))|0;
+      a >= tabsize ? a=tabsize-1 : a<0?a=0;
+    ) : (
+      a=((gfx_w*0.5-mouse_x)*tabsize/(sz*0.5))|0;
+      a >= tabsize ? a=tabsize-1 : a<0?a=0;
+      gv=-gv;
+      a+=tabsize; 
+    );
+
+    tab[a]=gv;
+
+    // draw transfer curve only while editing
+    gfx_a=0.8;
+    gfx_g=0;
+    gfx_x=gfx_w*0.5; gfx_y=gfx_h*0.5;
+    ga=0;
+    loop(tabsize,
+      gfx_lineto(gfx_w*0.5 + (ga+1)*sz/tabsize*0.5,
+                 gfx_h*0.5 - tab[ga]*sz*0.5, 1);
+      ga+=1;
+    );
+    ga=0;
+    gfx_x=gfx_w*0.5; gfx_y=gfx_h*0.5;
+    loop(tabsize,
+      gv=tab[tabsize+ga];
+      gfx_lineto(gfx_w*0.5 - (ga+1)*sz/tabsize*0.5,
+                 gfx_h*0.5 - gv*sz*0.5, 1);
+      ga+=1;
+    );
+);
+
+// advance hue
+hue += 0.01 + env*dpos*0.02;
+hue > 1 ? hue -= 1;
+
+// Density
+gscale  = sz/(histsize*slider2);
+gscale2 = sz*0.5;
+gbuf    = histbuf;
+gp      = 0;
+
+loop(4,
+  lh = hue + gp*0.15;
+  lh > 1 ? lh -= 1;
+
+  hsv_to_rgb(lh, 1, 1);
+
+  // Brightness multiplier
+boost = slider4 * slider4 * 1.5; // juiced brightness
+gfx_r = r * boost;
+gfx_g = g * boost;
+gfx_b = b * boost;
+  gfx_a = gp > 1 ? 0.9 : 0.6;
+
+  ga       = 0;
+  prev_set = 0;
+  prev_gx  = 0;
+  prev_gy  = 0;
+
+  loop(histsize,
+    read_pos = (histpos + ga) % histsize;
+    gv       = gbuf[read_pos];
+
+    gx = left + ga*gscale;
+    gy = gfx_h*0.5 - gv*gscale2;
+
+    prev_set ? (
+      mode = slider5;
+
+mode == 0 ? (
+    // CLEAN MODE
+    gfx_lineto(gx,gy,0);
+
+    // subtle thickness halo without touching global gfx_a
+    slider3 > 0.2 ? (
+        core = slider3 * 0.4;
+
+        // save alpha
+        old_a = gfx_a;
+
+        // draw faint halo
+        gfx_a = old_a * 0.4;
+        gfx_circle(gx, gy, core, 1);
+
+        // restore alpha
+        gfx_a = old_a;
+    );
+) :
+
+      mode == 1 ? (
+        // INDUSTRIAL
+        gfx_lineto(gx,gy,0);
+        gfx_lineto(gx+slider3,gy,0);
+        gfx_lineto(gx-slider3,gy,0);
+        gfx_lineto(gx,gy+slider3,0);
+        gfx_lineto(gx,gy-slider3,0);
+      ) :
+
+      mode == 2 ? (
+        // GRANULAR
+        dx = gx - prev_gx;
+        dy = gy - prev_gy;
+        mag = sqrt(dx*dx + dy*dy);
+        mag > 0 ? (
+          nx = -dy / mag;
+          ny =  dx / mag;
+        ) : (
+          nx = 0; ny = 0;
+        );
+
+        gfx_lineto(gx,gy,0);
+
+        offs = 0.5;
+        loop(4,
+          ox = gx + nx * offs * slider3;
+          oy = gy + ny * offs * slider3;
+          gfx_lineto(ox,oy,0);
+
+          ox = gx - nx * offs * slider3;
+          oy = gy - ny * offs * slider3;
+          gfx_lineto(ox,oy,0);
+
+          offs += 0.5;
+        );
+      ) :
+
+      mode == 3 ? (
+        // DOTPLOT MODE (size + jitter driven by Thickness)
+        thickness = slider3;
+
+        dot_size = thickness * 0.6;
+        jitter   = thickness * 0.8;
+
+        jx = gx + (rand() - 0.5) * jitter;
+        jy = gy + (rand() - 0.5) * jitter;
+
+        dot_size > 0 ? gfx_circle(jx, jy, dot_size, 1);
+      ) :
+
+      mode == 4 ? (
+        // STACKED MODE
+        stack_count = floor(slider3 * 3);
+        stack_count < 1 ? stack_count = 1;
+
+        i = 0;
+        loop(stack_count,
+          offset = (i%2 ? -1 : 1) * (i+1);
+          gfx_lineto(gx, gy + offset, 0);
+          i += 1;
+        );
+      );
+    ) : (
+      gfx_x = gx; gfx_y = gy;
+      prev_set = 1;
+    );
+
+    prev_gx = gx;
+    prev_gy = gy;
+    ga += 1;
+  );
+
+  gp  += 1;
+  gbuf += histsize;
+);
