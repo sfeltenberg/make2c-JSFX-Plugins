@@ -1,0 +1,88 @@
+desc:MIDI Channel Probability Router
+// Author: Scott Feltenberg
+
+// Slider Values are summed and proportioned to determine the routing of incoming MIDI on channel 1 to other designated MIDI channels
+
+slider1:0<0,1,0.01>Ch 1 Probability
+slider2:0<0,1,0.01>Ch 2 Probability
+slider3:0<0,1,0.01>Ch 3 Probability
+slider4:0<0,1,0.01>Ch 4 Probability
+slider5:0<0,1,0.01>Ch 5 Probability
+slider6:0<0,1,0.01>Ch 6 Probability
+slider7:0<0,1,0.01>Ch 7 Probability
+slider8:0<0,1,0.01>Ch 8 Probability
+slider9:0<0,1,0.01>Ch 9 Probability
+slider10:0<0,1,0.01>Ch10 Probability
+slider11:0<0,1,0.01>Ch11 Probability
+slider12:0<0,1,0.01>Ch12 Probability
+slider13:0<0,1,0.01>Ch13 Probability
+slider14:0<0,1,0.01>Ch14 Probability
+slider15:0<0,1,0.01>Ch15 Probability
+slider16:0<0,1,0.01>Ch16 Probability
+
+@init
+prob[16];          // probabilities (updated in @slider)
+note_to_ch[128];   // note number → assigned output channel for Note Off
+
+@slider
+// Rebuild only when any slider changes - very efficient
+total = 0;
+i = 0;
+loop(16,
+  prob[i] = slider(i+1);
+  total += prob[i];
+  i += 1;
+);
+
+@block
+while (midirecv(offset, msg1, msg23)) (
+  status = msg1 & 0xF0;
+  in_ch  = msg1 & 0x0F;        // 0 = MIDI channel 1
+  data1  = msg23 & 0xFF;       // note number or CC#
+  data2  = msg23 >> 8;         // velocity or value
+
+  // === ONLY remap notes coming in on channel 1 (everything else passes unchanged) ===
+  in_ch != 0 ? (
+    midisend(offset, msg1, msg23);
+  ) : (
+    (status == 0x90 || status == 0x80) ? (   // Note On or Note Off
+      is_note_on = (status == 0x90 && data2 > 0);
+
+      is_note_on ? (
+        // ====================== FIXED WEIGHTED RANDOM SELECTION ======================
+        // This was the bug in the previous version - wrong loop order always forced channel 2
+        out_ch = in_ch;   // fallback if total = 0
+
+        total > 0.000001 ? (
+          r = rand() * total;
+          sum = 0;
+          i = 0;
+          while (i < 16 && sum < r) (
+            sum += prob[i];
+            i += 1;
+          );
+          out_ch = i - 1;
+        );
+
+        // Store for matching Note Off
+        note_to_ch[data1] = out_ch;
+
+        // Send Note On on the chosen channel
+        new_status = (status & 0xF0) | out_ch;
+        midisend(offset, new_status, msg23);
+      ) : (
+        // Note Off (real 0x80 or 0x90 with vel=0)
+        out_ch = note_to_ch[data1];
+
+        new_status = (status & 0xF0) | out_ch;
+        midisend(offset, new_status, msg23);
+
+        // Clean up to prevent stale data on polyphony
+        note_to_ch[data1] = -1;
+      );
+    ) : (
+      // All other MIDI (CC, pitch bend, aftertouch, program change, etc.) passes through on original channel
+      midisend(offset, msg1, msg23);
+    );
+  );
+);
