@@ -1,0 +1,167 @@
+desc: Timed MIDI Gate V13
+
+slider1:0.5<0,500,1>Gate1 Opens In (sec)
+slider2:4<0,500,1>Gate1 Closes In (sec)
+slider3:3<0,500,1>Gate2 Opens In (sec)
+slider4:3<0,500,1>Gate2 Closes In (sec)
+slider5:2<0,500,1>Gate3 Opens In (sec)
+slider6:3<0,500,1>Gate3 Closes In (sec)
+slider7:1<0,1,1{No,Yes}>Repeat
+
+@init
+state = 0;
+gate_open = 0;
+elapsed_seconds = 0;
+phase_bp_start = 0;
+phase_elapsed_sec = 0;
+total_time = 0;
+remaining = 0;
+
+@sample
+
+(play_state & 1) ? (
+
+    bp = beat_position;      // sample-accurate beat position
+    tempo = tempo;           // current tempo
+
+    // Global elapsed (since transport start)
+    elapsed_seconds = bp * (60 / tempo);
+
+    // Per-phase elapsed (since phase_bp_start)
+    phase_elapsed_sec = (bp - phase_bp_start) * (60 / tempo);
+
+    // Target time for current phase (seconds)
+    target_sec =
+      (state == 0 ? slider1 :
+       state == 1 ? slider2 :
+       state == 2 ? slider3 :
+       state == 3 ? slider4 :
+       state == 4 ? slider5 :
+       state == 5 ? slider6 : 0);
+
+    total_time = target_sec;
+
+    // Phase transition when per-phase elapsed reaches target
+    (target_sec > 0 && phase_elapsed_sec >= target_sec) ? (
+        state += 1;
+        phase_bp_start = bp;   // reset phase start to current beat
+
+        state > 5 ? (
+            slider7 == 1 ? (
+                // repeat: go back to phase 0
+                state = 0;
+                phase_bp_start = bp;
+            ) : (
+                // no repeat: sequence complete
+                state = 6;
+            );
+        );
+    );
+
+    // Gate logic
+    gate_open = (state == 1 || state == 3 || state == 5);
+
+    // Countdown for current phase
+    remaining = max(0, total_time - phase_elapsed_sec);
+
+) : (
+    // Transport stopped: reset to initial phase
+    bp = beat_position;
+    phase_bp_start = bp;
+    elapsed_seconds = 0;
+    phase_elapsed_sec = 0;
+    state = 0;
+    gate_open = 0;
+
+    total_time = slider1;
+    remaining = total_time;
+);
+
+// MIDI routing (sample-accurate)
+while (midirecv(offset, msg1, msg2, msg3)) (
+
+    status = msg1 & 0xF0;
+    is_note_off = (status == 0x80) || (status == 0x90 && msg3 == 0);
+    is_note_on  = (status == 0x90 && msg3 > 0);
+
+    // Force gate CLOSED during phase 0 (opening delay)
+    force_closed = (state == 0);
+
+    force_closed ? (
+        // swallow everything except note-offs
+        is_note_off ? midisend(offset, msg1, msg2, msg3);
+    ) :
+    gate_open ? (
+        // gate OPEN → send everything
+        midisend(offset, msg1, msg2, msg3);
+    ) : (
+        // gate CLOSED → allow note-offs + non-note messages
+        is_note_off ? (
+            midisend(offset, msg1, msg2, msg3);
+        ) : (!is_note_on) ? (
+            midisend(offset, msg1, msg2, msg3);
+        );
+    );
+);
+
+@gfx 400 240
+
+// 20% smaller neon font
+gfx_setfont(1, "Arial", 23);
+
+// Background
+gfx_r=gfx_g=gfx_b=0; gfx_a=1;
+gfx_rect(0,0,gfx_w,gfx_h);
+
+// Phase label mapping
+phase_str = (
+    state == 0 ? "Gate1 Opening Mute" :
+    state == 1 ? "Gate1 OPEN Window" :
+    state == 2 ? "Gate1 CLOSED Window" :
+    state == 3 ? "Gate2 OPEN Window" :
+    state == 4 ? "Gate2 CLOSED Window" :
+    state == 5 ? "Gate3 OPEN Window" :
+    state == 6 ? "Sequence Complete" :
+    "Unknown Phase"
+);
+
+// --- Unified vertical spacing (40px increments) ---
+y1 = 20;      // Phase
+y2 = y1 + 40; // Beat Counter
+y3 = y2 + 40; // Gate
+y4 = y3 + 40; // Countdown
+bar_y = y4 + 40; // Progress bar top
+
+// PHASE LINE (neon pink)
+gfx_r=1; gfx_g=0.2; gfx_b=0.8; gfx_a=1;
+gfx_x=20; gfx_y=y1;
+gfx_drawstr("Phase: ");
+gfx_drawstr(phase_str);
+
+// BEAT COUNTER (teal)
+gfx_r=0.2; gfx_g=1; gfx_b=0.8; gfx_a=1;
+gfx_x=20; gfx_y=y2;
+gfx_printf("Beat Counter: %.2f", bp);
+
+// GATE LINE (neon green)
+gate_str = gate_open ? "OPEN (Passing Notes)" : "CLOSED (Blocking Notes)";
+gfx_r=0.6; gfx_g=1; gfx_b=0.2; gfx_a=1;
+gfx_x=20; gfx_y=y3;
+gfx_drawstr("Gate: ");
+gfx_drawstr(gate_str);
+
+// COUNTDOWN LINE (yellow-green)
+gfx_r=0.9; gfx_g=1; gfx_b=0.3; gfx_a=1;
+gfx_x=20; gfx_y=y4;
+gfx_printf("Countdown: %.2f sec", remaining);
+
+// PROGRESS BAR BACKGROUND
+gfx_r=0.2; gfx_g=0.2; gfx_b=0.2; gfx_a=1;
+gfx_rect(20, bar_y, gfx_w-40, 35);
+
+// PROGRESS BAR FILL (orange)
+pct = total_time > 0 ? (phase_elapsed_sec / total_time) : 0;
+pct = min(1, max(0, pct));
+
+gfx_r=1; gfx_g=0.4; gfx_b=0.1; gfx_a=1;
+gfx_rect(20, bar_y, (gfx_w-40)*pct, 35);
