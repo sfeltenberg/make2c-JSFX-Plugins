@@ -1,0 +1,169 @@
+desc: Rainbow Visualizer
+// tags: visualization
+// Rainbow Visualizer v7
+// By Scott Feltenberg
+
+slider1:0<0,2,1{Blobs,Wires,Burst}>Mode
+
+in_pin:left input
+in_pin:right input
+out_pin:none
+
+@init
+gfx_clear=-1;
+off = 500000;
+rot=-45*0.017453292;
+BLOBS = 0;
+WIRES = 1;
+BURST = 2;
+MAXDRAWSPLS = 10000;
+PHASEUPDATERATE = srate/8;
+n = 0;
+phC = 0;
+ph = 0;
+
+function hsv_to_rgb(h, s, v) (
+  h *= 6;
+  i = floor(h);
+  f = h - i;
+  p = v * (1 - s);
+  q = v * (1 - s * f);
+  t = v * (1 - s * (1 - f));
+  i == 0 ? (r=v; g=t; b=p);
+  i == 1 ? (r=q; g=v; b=p);
+  i == 2 ? (r=p; g=v; b=t);
+  i == 3 ? (r=p; g=q; b=v);
+  i == 4 ? (r=t; g=p; b=v);
+  i == 5 ? (r=v; g=p; b=q);
+  r; g; b;
+);
+
+@slider
+
+@block
+
+@sample
+s0 = sign(spl0);
+s1 = sign(spl1);
+angle = atan( spl0 / spl1 );
+(s0 == 1 && s1 == -1) || (s0 == -1 && s1 == -1) ? angle += 3.141592654;
+s0 == -1 && s1 == 1 ? angle += 6.283185307;
+spl1 == 0 ? spl0 > 0 ? angle = 1.570796327 : angle = 4.71238898;
+spl0 == 0 ? spl1 > 0 ? angle = 0 : angle = 3.141592654;
+radius = sqrt( sqr(spl0)+sqr(spl1) ) ;
+angle -= rot;
+vert = 0[b] = cos(angle)*radius;
+horiz = off[b] = sin(angle)*radius;
+b<MAXDRAWSPLS ? b += 1;
+
+s0 != s1 ? phC-=1:phC+=1;
+(n+=1) > PHASEUPDATERATE ? (
+  ph = (1-(phC/n))/2;
+  phC = n = 0;
+);
+
+@gfx 450 450
+
+hue += 0.12 + ph*0.25;   // big jumps per frame
+hue > 1 ? hue -= 1;
+
+size = min(gfx_w,gfx_h*.95)|0;
+
+// override drawing functions to center
+gxo = gfx_w*.5 - size*.5;
+function gfx_lineto(x,y,aa) ( gfx_x+=gxo; gfx_lineto(x+gxo,y,aa); gfx_x-=gxo; );
+function gfx_setpixel(r,g,b) ( gfx_x+=gxo; gfx_setpixel(r,g,b); gfx_x-=gxo; );
+
+sizeH = size/2;
+sizeDSqr05 = sizeH * 0.70710681;
+sizeQ = sizeH/2;
+
+function gfx_circle_wrap(x,y,r,fill) (
+  gfx_x += gxo;
+  gfx_circle(x+gxo, y, r, fill);
+  gfx_x -= gxo;
+);
+
+size3Q = 3*sizeQ;
+
+(mouse_cap) ? (
+
+gfx_r = gfx_g = gfx_b = 0;
+gfx_a = 1;
+gfx_x = gfx_y = 0;
+gfx_rectto(gfx_w, gfx_h);
+
+  gfx_r=gfx_g=gfx_b=0; gfx_a=1;
+  gfx_x=gfx_y=0;
+  gfx_rectto(gfx_w,gfx_h);
+);
+
+size3Q = 3*sizeQ;
+
+(mouse_cap) ? (
+  gfx_r=gfx_g=gfx_b=0; gfx_a=1;
+  gfx_x=gfx_y=0;
+  gfx_rectto(gfx_w,gfx_h);
+);
+
+// shrink background to match dot field area
+gfx_r=gfx_g=gfx_b=0; gfx_a=0.025;
+gfx_x = gxo; 
+gfx_y = (gfx_h - size) * 0.5;
+gfx_rectto(gxo + size, gfx_y + size);
+
+// hard-clear upper region
+gfx_r = gfx_g = gfx_b = 0; gfx_a = 1;
+top_y = (gfx_h - size) * 0.5;
+gfx_x = 0; gfx_y = 0;
+gfx_rectto(gfx_w, top_y);
+
+// hard-clear lower region
+gfx_r = gfx_g = gfx_b = 0; gfx_a = 1;
+bottom_y = top_y + size;
+gfx_x = 0; gfx_y = bottom_y;
+gfx_rectto(gfx_w, gfx_h);
+
+
+
+
+
+x = y = sizeH;
+
+i = min(b,MAXDRAWSPLS);
+while (
+  slider1 == BLOBS ? (
+      gfx_a = 1;
+      gfx_x = sizeH + 0[i] * sizeDSqr05;
+      gfx_y = sizeH - off[i] * sizeDSqr05;
+
+      hsv_to_rgb(hue, 1, 1);
+      gfx_r = r; gfx_g = g; gfx_b = b; gfx_a = 1;
+
+rsize = rand();
+dot_size =
+  rsize < 0.90 ? 1 :        // 90% tiny
+  rsize < 0.98 ? 3 :        // 8% medium
+                         7; // 2% large
+
+      gfx_circle_wrap(gfx_x, gfx_y, dot_size, 1);
+
+  ) : (
+      slider1 == WIRES ? (
+          gfx_x = x; gfx_y = y;
+          x = sizeH + 0[i] * sizeDSqr05;
+          y = sizeH - off[i] * sizeDSqr05;
+      ) : (
+          gfx_x = sizeH + 0[i] * sizeDSqr05;
+          gfx_y = sizeH - off[i] * sizeDSqr05;
+      );
+    
+	hsv_to_rgb(hue, 1, 1);
+gfx_r = r; gfx_g = g; gfx_b = b; gfx_a = 0.6;
+gfx_lineto(x,y,0);
+	
+  );
+  (i -= 1) > 0;
+);
+
+b=0;
