@@ -1,0 +1,2638 @@
+desc: WaveBlendMIDI Gen5
+// file:           WaveBlendMIDI Gen5 v3-0017.jsfx
+// desc:           Wave Blending NMIDI Generator
+// version:		   v3-0017				
+// author:		   Scott Feltenberg				
+// changelog:	   First public release, stable				
+// long desc:      # WaveBlend Plugin For Reaper:				
+		           - Multi-cycle waveform combinator with Round Robin ARP architecture		
+                   - 30 types of waves to blend for each A/B/C slot
+		           - 20 types of operators for each AB blend, and 20 for ABC blend	
+				   - Blended Wave Display and Sliced MIDI Bar Riser drives MIDI Generator				
+		           - BPM-synced note emission	
+				   - Information rich real time dashboard of internal musical variables 
+
+// Globally Accessable Items Across Major Code Sections
+unified_midi_val[64];
+mode_present = 0; // 0=single, 1=cycle, 2=blend
+
+////////////////////////////////////////////////////////////
+// SLIDERS
+////////////////////////////////////////////////////////////
+
+slider1:0<0,29,1{Sine,Saw,Square,Triangle,White Noise,Six Point Star,Heart Curve,Maxwell Boltzmann,Flat Line,MSEG Ramp Hold Ramp,MSEG Rise Fall,MSEG Step Gate,MSEG Multi Step Envelope,MSEG Four Step Gate,MSEG High Low Pulse,MSEG High Mid Low Cycle,MSEG Alternating Peaks,MSEG Saw Cycle Peaks,Tanh Saturation,Flux AM Low,Flux AM Moderate,Gaussian Packet,Blackman Harris,Hydrogen 2s Orbital,GeoMorph,Flux Tight,Flux Even,Pink Noise,LP Noise,Irrational Evolver}>Wave A Type
+slider2:0<0,29,1{Sine,Saw,Square,Triangle,White Noise,Six Point Star,Heart Curve,Maxwell Boltzmann,Flat Line,MSEG Ramp Hold Ramp,MSEG Rise Fall,MSEG Step Gate,MSEG Multi Step Envelope,MSEG Four Step Gate,MSEG High Low Pulse,MSEG High Mid Low Cycle,MSEG Alternating Peaks,MSEG Saw Cycle Peaks,Tanh Saturation,Flux AM Low,Flux AM Moderate,Gaussian Packet,Blackman Harris,Hydrogen 2s Orbital,GeoMorph,Flux Tight,Flux Even,Pink Noise,LP Noise,Irrational Evolver}>Wave B Type
+slider3:0<0,23,1{Add,Multiply,Average,Lower of the Two,Invert Wave A,RightShiftA½Cycle,RandomCurve,NoiseMod,CycleRandom,FogBlend,FogA,SpectralDecompWave,FogMultiply,SpectralDecompRand,SpectralDecompHybrid,FogHarmonic,FogPhaseWarp,FogCycle,FogCLT,DotFog}>AB Blend Operator
+slider4:0.5<0,1,0.01>Pole Phase Magnet
+slider6:0<0,29,1{Sine,Saw,Square,Triangle,White Noise,Six Point Star,Heart Curve,Maxwell Boltzmann,Flat Line,MSEG Ramp Hold Ramp,MSEG Rise Fall,MSEG Step Gate,MSEG Multi Step Envelope,MSEG Four Step Gate,MSEG High Low Pulse,MSEG High Mid Low Cycle,MSEG Alternating Peaks,MSEG Saw Cycle Peaks,Tanh Saturation,Flux AM Low,Flux AM Moderate,Gaussian Packet,Blackman Harris,Hydrogen 2s Orbital,GeoMorph,Flux Tight,Flux Even,Pink Noise,LP Noise,Irrational Evolver}>Wave C Type
+slider7:0<0,24,1{AB50pctPlusC50pct,AB25pctPlusC25pct,AB62pctPlusC62pct,AB50pctPlusC50pct_Invert,ABplusSQRT_C,ABminusSQRT_C,ABtimesSmooth_C,CyclePattern_A_Silence_C,CyclePattern_A_BplusC_C_AxB,CyclePattern_A_B_C_A,CyclePattern_A_AxB_B_C,Soft05,Soft10,Soft25,Soft40,Soft80,Soft90,Filter_PinkMod,Filter_LPNoise,Filter_BPSplit,Filter_FIRSmooth,RandomWeightBlend,DotGaussian,DotNebula,DotCycleBurst}>ABC Blend Mode
+slider8:3<0.001,64,0.001>Wave Frequency
+slider9:0.55<0.001,4.0,0.01>Wave Amplitude
+slider10:0.5<-1.0,1.0,0.01>y-Axis Shift
+slider11:2<1,64,1>Slice Count
+slider12:25<1,100,1>Note Density
+slider13:0<0,25,1{Golden Register,88-Key Piano,24-Key-Board Drum Perc,Mid Short Notes,Bass Mid Length Notes,Bass Long Length Notes,Bass Broad Notes,Octave -1 Sub Bass,Octave 0 Sub Bass,Octave 1 Sub Bass,Lead Staccato Pluck,Lead Mid Tempo,Lead Sustained Strum,Lead Long Hold,Wind Brass Staccato,Wind Brass Legato,Strings Legato Long,Strings Spiccato Short,Octave 2 C2-B2 MIDI 36-47,Pad Very Long Notes,Octave 3 C3-B3 MIDI 48-59,Octave 4 C4-B4 MIDI 60-71,Octave 5 C5-B5 MIDI 72-83,Octave 6 C6-B6 MIDI 84-95,Strings Portamento Mid,Full Spectrum}>Range Mode
+
+slider14:0.0001<0.0001,0.20,0.001>WaveSpeed NoteLenCLT
+
+////////////////////////////////////////////////////////////
+// @slider
+////////////////////////////////////////////////////////////
+
+@slider
+
+ab_blend_op        = slider3|0;
+wave_a_phase       = slider4;
+
+abc_blend_mode     = slider7|0;
+base_freq          = slider8;
+
+amplitude_gain     = slider9;     // NEW: vertical zoom control
+y_axis_shift       = slider10;    // NEW: vertical offset control
+
+range_mode_id      = slider13|0;
+slice_count        = slider11|0;
+num_slices         = slice_count;
+
+// Phase 0 (@slider):
+// Bind Range Mode dropdown to backend configuration.
+// This ensures UI changes immediately update Stage 4
+// without touching DSP or @sample logic.
+
+density_speed = slider12 * 0.02;   // Note Density → internal speed (0.02 scaling)
+
+range_mode_id = slider13|0;
+
+wave_conveyor_speed = slider14;
+
+////////////////////////////////////////////////////////////
+// GEN5 NOTE-LENGTH CONTROL VIA WAVE CONVEYOR (Seg A)
+// --------------------------------------------------------
+// Wave Conveyor slider range: 0.0001 → 0.200
+// • 0.0001–0.080  → reserved for conveyor motion (legacy)
+// • 0.081–0.140   → CLT Peak control (Option 1)
+// • 0.141–0.200   → WSM‑POW exponent control (Option 8)
+////////////////////////////////////////////////////////////
+
+// Normalize upper conveyor range for expressive control
+conv = wave_conveyor_speed;
+
+// Only apply expressive controls when above conveyor domain
+conv > 0.080 ? (
+
+    // Normalize to 0–1 inside expressive region
+    conv_norm = (conv - 0.081) / (0.200 - 0.081);
+    conv_norm = max(0, min(conv_norm, 1));
+
+    // ----------------------------------------------------
+    // SEGMENT A1: CLT Peak Control (0.081–0.140)
+    // ----------------------------------------------------
+    conv < 0.141 ? (
+        // Map CLT Peak to 0.20–0.95 range
+        clt_peak_norm = 0.20 + conv_norm * 0.75;
+
+        // Store CLT Peak for @block usage
+        gen5_clt_peak_norm = clt_peak_norm;
+
+    ) :
+
+    // ----------------------------------------------------
+    // SEGMENT A2: WSM‑POW Exponent Control (0.141–0.200)
+    // ----------------------------------------------------
+    (
+        // Map exponent to 0.5–2.5 range
+        wsm_pow_exp = 0.5 + conv_norm * 2.0;
+
+        // Store exponent for @block usage
+        gen5_pow_exp = wsm_pow_exp;
+    );
+
+) : (
+    // Below 0.081 → conveyor-only domain
+    gen5_clt_peak_norm = 0.75;   // default CLT Peak
+    gen5_pow_exp       = 1.0;    // default exponent
+);
+
+
+op_abc = abc_blend_mode;
+
+////////////////////////////////////////////////////////////
+// RANGE MODE PRESET LOADER (Phase 0)
+// Establish internal variables for Arp + Voice Engine
+////////////////////////////////////////////////////////////
+// ------------------------------------------------------------
+// FADE PARAMETERS (currently dormant)
+// ------------------------------------------------------------
+// range_fade_ms_min / range_fade_ms_max are legacy envelope
+// parameters from the old slice-domain / waveform-tail system.
+// Gen5 ARP is a pure statistical MIDI generator (RR → CLT → ARP)
+// and does not generate audio or CC-based continuous envelopes.
+// Therefore fade is not used anywhere in NOTE ON/OFF timing,
+// velocity, gate duration, or ARP logic. It remains defined only
+// as a placeholder for future CC automation features (Phase 3+).
+// === Range Mode Preset Loader (Gen5 Unified) ===
+// Assigns note ranges + note lengths for all 26 modes
+
+range_mode_id == 0 ? ( // Golden Register
+    range_note_min     = 28;
+    range_note_max     = 85;
+    range_method       = 0;
+    range_note_ms_min  = 450;
+    range_note_ms_max  = 1600;
+) :
+range_mode_id == 1 ? ( // 88-Key Piano
+    range_note_min     = 21;
+    range_note_max     = 108;
+    range_method       = 1;
+    range_note_ms_min  = 400;
+    range_note_ms_max  = 1600;
+) :
+range_mode_id == 2 ? ( // 24-Key Keyboard
+    range_note_min     = 48;
+    range_note_max     = 72;
+    range_method       = 1;
+    range_note_ms_min  = 350;
+    range_note_ms_max  = 1450;
+) :
+range_mode_id == 3 ? ( // Mid Short Notes
+    range_note_min     = 35;
+    range_note_max     = 81;
+    range_method       = 1;
+    range_note_ms_min  = 350;
+    range_note_ms_max  = 650;
+) :
+
+// === Bass Family ===
+range_mode_id == 4 ? ( // Bass Mid Length Notes
+    range_note_min     = 42;
+    range_note_max     = 50;
+    range_method       = 1;
+    range_note_ms_min  = 450;
+    range_note_ms_max  = 950;
+) :
+range_mode_id == 5 ? ( // Bass Guitar Long Length Notes
+    range_note_min     = 42;
+    range_note_max     = 50;
+    range_method       = 2;
+    range_note_ms_min  = 800;
+    range_note_ms_max  = 1850;
+) :
+range_mode_id == 6 ? ( // Bass Broad Notes
+    range_note_min     = 42;
+    range_note_max     = 50;
+    range_method       = 1;
+    range_note_ms_min  = 725;
+    range_note_ms_max  = 2050;
+) :
+
+// === Octave Sub Bass ===
+range_mode_id == 7 ? ( // Octave -1 Sub Bass
+    range_note_min     = 0;
+    range_note_max     = 11;
+    range_method       = 1;
+    range_note_ms_min  = 475;
+    range_note_ms_max  = 1350;
+) :
+range_mode_id == 8 ? ( // Octave 0 Sub Bass
+    range_note_min     = 12;
+    range_note_max     = 23;
+    range_method       = 1;
+    range_note_ms_min  = 475;
+    range_note_ms_max  = 1280;
+) :
+range_mode_id == 9 ? ( // Octave 1 Sub Bass
+    range_note_min     = 24;
+    range_note_max     = 35;
+    range_method       = 1;
+    range_note_ms_min  = 475;
+    range_note_ms_max  = 1250;
+) :
+
+// === Lead Family ===
+range_mode_id == 10 ? ( // Lead Staccato Pluck
+    range_note_min     = 36;
+    range_note_max     = 84;
+    range_method       = 1;
+    range_note_ms_min  = 375;
+    range_note_ms_max  = 475;
+) :
+range_mode_id == 11 ? ( // Lead Mid Tempo
+    range_note_min     = 40;
+    range_note_max     = 86;
+    range_method       = 1;
+    range_note_ms_min  = 375;
+    range_note_ms_max  = 950;
+) :
+range_mode_id == 12 ? ( // Lead Sustained Strum
+    range_note_min     = 36;
+    range_note_max     = 80;
+    range_method       = 1;
+    range_note_ms_min  = 750;
+    range_note_ms_max  = 1950;
+) :
+range_mode_id == 13 ? ( // Lead Long Hold
+    range_note_min     = 36;
+    range_note_max     = 78;
+    range_method       = 1;
+    range_note_ms_min  = 750;
+    range_note_ms_max  = 2250;
+) :
+
+// === Strings / Wind / Brass ===
+range_mode_id == 14 ? ( // Wind Brass Staccato (Short)
+    range_note_min     = 58;
+    range_note_max     = 86;
+    range_method       = 1;
+    range_note_ms_min  = 400;
+    range_note_ms_max  = 650;
+) :
+range_mode_id == 15 ? ( // Wind Brass Legato (Long)
+    range_note_min     = 35;
+    range_note_max     = 79;
+    range_method       = 1;
+    range_note_ms_min  = 700;
+    range_note_ms_max  = 2250;
+) :
+range_mode_id == 16 ? ( // Strings – Legato (Longs)
+    range_note_min     = 40;
+    range_note_max     = 83;
+    range_method       = 1;
+    range_note_ms_min  = 750;
+    range_note_ms_max  = 2250;
+) :
+range_mode_id == 17 ? ( // Strings – Spiccato (Shorts)
+    range_note_min     = 45;
+    range_note_max     = 84;
+    range_method       = 1;
+    range_note_ms_min  = 250;
+    range_note_ms_max  = 850;
+) :
+range_mode_id == 18 ? ( // Octave 2 C2-B2 MIDI 36-47
+    range_note_min     = 36;
+    range_note_max     = 47;
+    range_method       = 1;
+    range_note_ms_min  = 550;
+    range_note_ms_max  = 1550;
+) :
+
+// === Pads Octaves Portamento ===
+range_mode_id == 19 ? ( // Pads (Very Long)
+    range_note_min     = 48;
+    range_note_max     = 88;
+    range_method       = 1;
+    range_note_ms_min  = 950;
+    range_note_ms_max  = 2850;
+) :
+range_mode_id == 20 ? ( // Octave 3 C3-B3 MIDI 48-59
+    range_note_min     = 48;
+    range_note_max     = 59;
+    range_method       = 1;
+    range_note_ms_min  = 750;
+    range_note_ms_max  = 2250;
+) :
+range_mode_id == 21 ? ( // Octave 4 C4-B4 MIDI 60-71
+    range_note_min     = 60;
+    range_note_max     = 71;
+    range_method       = 1;
+    range_note_ms_min  = 750;
+    range_note_ms_max  = 2250;
+) :
+range_mode_id == 22 ? ( // Octave 5 C5-B5 MIDI 72-83
+    range_note_min     = 72;
+    range_note_max     = 85;
+    range_method       = 1;
+    range_note_ms_min  = 750;
+    range_note_ms_max  = 2250;
+) :
+range_mode_id == 23 ? ( // Octave 6 C6-B6 MIDI 84-95
+    range_note_min     = 84;
+    range_note_max     = 95;
+    range_method       = 1;
+    range_note_ms_min  = 750;
+    range_note_ms_max  = 1850;
+) :
+range_mode_id == 24 ? ( // Strings Portamento Medium
+    range_note_min     = 45;
+    range_note_max     = 90;
+    range_method       = 1;
+    range_note_ms_min  = 700;
+    range_note_ms_max  = 1750;
+) :
+
+// === Full Spectrum ===
+range_mode_id == 25 ? ( // Full Spectrum (PDF Enabled)
+    range_note_min     = 0;
+    range_note_max     = 127;
+    range_method       = 1;
+    range_note_ms_min  = 550;
+    range_note_ms_max  = 1950;
+) :
+
+// === Default Fallback ===
+(
+    range_note_min     = 28;
+    range_note_max     = 60;
+    range_method       = 2;
+    range_note_ms_min  = 350;
+    range_note_ms_max  = 1250;
+);
+
+
+// === Range Mode → PDF Velocity Engine (Gen5 Unified) ===
+
+range_mode_id == 0 ? ( // Golden Register
+    velocity_min = 30;
+    velocity_max = 110;
+    central_tendency_mode = 0; // 90% max
+) :
+range_mode_id == 1 ? ( // 88-Key Piano
+    velocity_min = 30;
+    velocity_max = 110;
+    central_tendency_mode = 1; // Gaussian
+) :
+range_mode_id == 2 ? ( // 24-Key Keyboard
+    velocity_min = 30;
+    velocity_max = 105;
+    central_tendency_mode = 1; // Gaussian
+) :
+range_mode_id == 3 ? ( // Mid Short Notes
+    velocity_min = 35;
+    velocity_max = 115;
+    central_tendency_mode = 0; // 90% max
+) :
+
+// === Bass Family ===
+range_mode_id == 4 ? ( // Bass Mid Length Notes
+    velocity_min = 30;
+    velocity_max = 100;
+    central_tendency_mode = 3; // Logarithmic
+) :
+range_mode_id == 5 ? ( // Bass Guitar Long Length Notes
+    velocity_min = 30;
+    velocity_max = 110;
+    central_tendency_mode = 3; // Logarithmic
+) :
+range_mode_id == 6 ? ( // Bass Broad Notes
+    velocity_min = 28;
+    velocity_max = 108;
+    central_tendency_mode = 1; // Gaussian
+) :
+
+// === Octave Sub Bass Modes ===
+range_mode_id == 7 ? ( // Octave -1 Sub Bass
+    velocity_min = 25;
+    velocity_max = 95;
+    central_tendency_mode = 2; // Exponential
+) :
+range_mode_id == 8 ? ( // Octave 0 Sub Bass
+    velocity_min = 25;
+    velocity_max = 95;
+    central_tendency_mode = 2; // Exponential
+) :
+range_mode_id == 9 ? ( // Octave 1 Sub Bass
+    velocity_min = 25;
+    velocity_max = 95;
+    central_tendency_mode = 2; // Exponential
+) :
+
+// === Lead Family ===
+range_mode_id == 10 ? ( // Lead Staccato Pluck
+    velocity_min = 35;
+    velocity_max = 115;
+    central_tendency_mode = 0; // 90% max
+) :
+range_mode_id == 11 ? ( // Lead Mid Tempo
+    velocity_min = 30;
+    velocity_max = 110;
+    central_tendency_mode = 1; // Gaussian
+) :
+range_mode_id == 12 ? ( // Lead Sustained Strum
+    velocity_min = 30;
+    velocity_max = 105;
+    central_tendency_mode = 3; // Logarithmic
+) :
+range_mode_id == 13 ? ( // Lead Long Hold
+    velocity_min = 30;
+    velocity_max = 100;
+    central_tendency_mode = 3; // Logarithmic
+) :
+
+// === Strings / Wind / Brass ===
+range_mode_id == 14 ? ( // Wind Brass Staccato
+    velocity_min = 35;
+    velocity_max = 115;
+    central_tendency_mode = 2; // Exponential
+) :
+range_mode_id == 15 ? ( // Wind Brass Legato
+    velocity_min = 30;
+    velocity_max = 110;
+    central_tendency_mode = 1; // Gaussian
+) :
+range_mode_id == 16 ? ( // Strings – Legato (Longs)
+    velocity_min = 30;
+    velocity_max = 105;
+    central_tendency_mode = 1; // Gaussian
+) :
+range_mode_id == 17 ? ( // Strings – Spiccato (Shorts)
+    velocity_min = 35;
+    velocity_max = 115;
+    central_tendency_mode = 2; // Exponential
+) :
+range_mode_id == 18 ? ( // Strings – Pizzicato / Plucked
+    velocity_min = 35;
+    velocity_max = 115;
+    central_tendency_mode = 2; // Exponential
+) :
+
+// === Emotion Modes ===
+range_mode_id == 19 ? ( // Pads
+    velocity_min = 30;
+    velocity_max = 110;
+    central_tendency_mode = 1; // Gaussian
+) :
+range_mode_id == 20 ? ( // A Major – Joyful Optimistic Bright
+    velocity_min = 35;
+    velocity_max = 115;
+    central_tendency_mode = 0; // 90% max
+) :
+range_mode_id == 21 ? ( // A Minor – Tender Sensitive Gentle
+    velocity_min = 30;
+    velocity_max = 100;
+    central_tendency_mode = 1; // Gaussian
+) :
+range_mode_id == 22 ? ( // Bb Major – Hopeful Cheerful Peaceful Warm
+    velocity_min = 30;
+    velocity_max = 105;
+    central_tendency_mode = 1; // Gaussian
+) :
+range_mode_id == 23 ? ( // Bb Minor – Ominous Funereal Destiny
+    velocity_min = 25;
+    velocity_max = 95;
+    central_tendency_mode = 2; // Exponential
+) :
+range_mode_id == 24 ? ( // D Minor – Cinematic Restless Melancholic
+    velocity_min = 28;
+    velocity_max = 108;
+    central_tendency_mode = 3; // Logarithmic
+) :
+
+// === Full Spectrum ===
+range_mode_id == 25 ? ( // Full Spectrum (PDF Enabled)
+    velocity_min = 30;
+    velocity_max = 110;
+    central_tendency_mode = 1; // Gaussian
+) :
+
+// === Default Fallback ===
+(
+    velocity_min = 30;
+    velocity_max = 110;
+    central_tendency_mode = 1; // Gaussian
+);
+
+
+////////////////////////////////////////////////////////////
+// @init
+////////////////////////////////////////////////////////////
+
+@init
+
+total_beats = 0;
+
+rand_w = 0;
+
+beat_phase = 0;
+last_beat_phase = 0;
+beat_trigger = 0;
+beat_inc_sample = 0;
+
+bpm_accent_state = 0;
+accent_phase_state = 0;
+accent_div_state = 4;
+
+final_gate_ms = 120;
+
+arp_rate_div = 1; // default: quarter notes
+
+////////////////////////////////////////////////////////////
+// GEN5 — NEW STATE VARIABLES (RR → RMA → ARP)
+// Inserted as part of Stage‑4 integration
+////////////////////////////////////////////////////////////
+
+// --- RR State ---
+rr_index      = 0;      // sequential RR index
+rr_note_out   = 0;      // RR-selected note
+
+// --- RMA State ---
+rma_prev_note = -1;     // previous smoothed note
+rma_note      = 0;      // final RMA output note
+rma_curve_val = 0;      // f(x) curve output for note domain
+rma_norm      = 0;      // normalized rr_note_out (0..1)
+
+// --- ARP State ---
+final_note      = 0;    // ARP note (same as rma_note)
+clt_velo  = 0;          // ARP velocity (Option B)
+arp_step_index  = 0;    // step counter (future pattern accent)
+
+// --- Curve Selection ---
+curve_id = 0;           // 0=90%max, 1=Gaussian, 2=Exponential, 3=Logarithmic
+
+// --- Beat Tracking ---
+last_beat_phase = 0;    // used to detect beat boundaries
+
+// --- Helpers ---
+note_norm = 0;          // normalized note buffer
+curve_val = 0;          // f(x) curve output buffer
+vel       = 0;          // velocity buffer
+gate_ms   = 0;          // gate buffer
+
+slice_prev = 0;
+slice_prev[64];
+
+// CLT influence strength (0 = pure RR, 1 = pure CLT)
+clt_strength =
+    (range_mode_id == 4) ? 0.0 :   // Full Spectrum = pure RR
+    1.0;                           // All other modes = full CLT
+
+// --------------------------------------------------------
+// Range Mode Internal Variables (Phase 0)
+// --------------------------------------------------------
+range_mode_id     = 0;
+range_note_min    = 28;
+range_note_max    = 91;
+range_method      = 0;
+range_note_ms_min = 250;
+range_note_ms_max = 750;
+range_fade_ms_min = 80;
+range_fade_ms_max = 250;
+
+i = 0;
+loop(64, slice_prev[i] = 0;);
+
+wave_conveyor_speed = 0;
+
+// --- Unified MIDI Sequence Buffer ---
+
+
+sample_counter = 0;
+two_pi = 2*$pi;
+
+t_global = 0;
+t_step   = 0;
+
+global_scroll = 0;
+
+prev_midi_number = 0;
+
+// 64‑cycle ABC waveform buffer (256 samples per cycle)
+all64c_samples[16384];
+
+// working buffers for per‑cycle alignment
+ref_cycle[256];
+
+// --- Active Slice State Buffer ---
+
+active_slice = 0;
+active_slice[64];
+
+// --- Note-on/off buffers for Stage‑4 ---
+new_note_on_buf = 0;
+new_note_on_buf[64];
+new_note_off_buf = 0;
+new_note_off_buf[64];
+
+i = 0;
+loop(64, active_slice[i] = 0;);
+
+// --- Unified MIDI Value Buffer ---
+unified_midi_val[64];
+i = 0;
+loop(64,
+    unified_midi_val[i] = -1;
+);
+
+// --- Cycle working buffers ---
+cur_cycle[256];
+tmp_cycle[256];
+
+conveyor_phase = 0;
+write_index    = 0;
+
+disp_write_idx = 0;
+
+
+
+////////////////////////////////////////////////////////////
+// GEN5 — NEW WAVE & FILTERED BLEND MODE CONSTANTS
+////////////////////////////////////////////////////////////
+
+// New Wave Types
+PINK_NOISE = 27;
+LP_NOISE   = 28;
+WAVE_IRRATIONAL_EVOLVER = 29;
+
+// New Filtered Blend Modes (Category B)
+MODE_FILTER_PINKMOD   = 11;
+MODE_FILTER_LPNOISE   = 12;
+MODE_FILTER_BPSPLIT   = 13;
+MODE_FILTER_FIRSMOOTH = 14;
+MODE_RANDOM_WEIGHT = 21;
+ABC_DOTGAUSSIAN = 22;   // new ABC dot‑plot Gaussian rendering mode
+ABC_DOTNEBULA     = 23;
+ABC_DOTCYCLEBURST = 24;
+
+midi_write_idx = 0;
+
+phase     = 0;
+
+// Category A — Soft Blend Mode Constants
+Soft05 = 15;
+Soft10 = 16;
+Soft25 = 17;
+Soft40 = 18;
+Soft80 = 19;
+Soft90 = 20;
+
+prev_note = -1;
+
+held_note           = -1;
+held_velocity       = 0;
+gate_samples        = 0;
+gate_sample_counter = 0;
+
+last_play_state     = 0;
+
+////////////////////////////////////////////////////////////
+// Helpers / Generators
+////////////////////////////////////////////////////////////
+
+//----------------------------------------------------------
+// HSV → RGB conversion (must be defined before rainbow_rgb)
+//----------------------------------------------------------
+function hsv_to_rgb(h, s, v) (
+  h *= 6;
+  i = floor(h);
+  f = h - i;
+  p = v * (1 - s);
+  q = v * (1 - s * f);
+  t = v * (1 - s * (1 - f));
+
+  i == 0 ? (r=v; g=t; b=p);
+  i == 1 ? (r=q; g=v; b=p);
+  i == 2 ? (r=p; g=v; b=t);
+  i == 3 ? (r=p; g=q; b=v);
+  i == 4 ? (r=t; g=p; b=v);
+  i == 5 ? (r=v; g=p; b=q);
+
+  r; g; b;
+);
+
+//----------------------------------------------------------
+// Rainbow wrapper (must come AFTER hsv_to_rgb)
+//----------------------------------------------------------
+function rainbow_rgb(h) (
+  hsv_to_rgb(h, 1, 1);
+);
+
+// Master fractional-cycle window length function (Gen5)
+function get_window_len(base_freq) (
+    1.0 / max(base_freq, 0.0000001);
+);
+
+////////////////////////////////////////////////////////////
+// GEN5 — NEW FUNCTION DEFINITIONS (RR → RMA → ARP)
+// Inserted as part of Stage‑4 integration
+////////////////////////////////////////////////////////////
+
+// --------------------------------------------------------
+// NORMALIZATION + CLAMP HELPERS
+// --------------------------------------------------------
+function clamp(x, lo, hi) (
+    x < lo ? lo : x > hi ? hi : x;
+);
+
+function normalize_note(note, lo, hi) (
+    lo == hi ? 0 :
+    clamp((note - lo) / (hi - lo), 0, 1);
+);
+
+// --------------------------------------------------------
+// Generate CLT (Central Limit Theorem) Std Distribution
+// --------------------------------------------------------
+
+p = 0.9;
+a_left = 6.0/7.0;
+a_right = 1.0/7.0;
+
+function clt_generate()
+local(u, x)
+(
+  u = rand(1.0);
+
+  u <= a_left ?
+    x = p * pow(u / a_left, 1.0/3.0) :
+    x = 1.0 - (1.0 - p) * sqrt((1.0 - u) / a_right);
+
+  x;
+);
+
+function pdf_note_domain(x)
+(
+    // Piece‑wise PDF for note domain (Gen5)
+    x < 0.70 ? (
+        x * 0.85;                     // linear region
+    ) :
+    x < 0.90 ? (
+        0.595 + (x - 0.70) * 0.40;    // soft knee
+    ) :
+    (
+        0.675 + (x - 0.90) * 0.15;    // saturation region
+    );
+);
+
+// --------------------------------------------------------
+// SHARED f(x) CURVE LIBRARY (used by RMA + ARP)
+// --------------------------------------------------------
+function fx_gaussian(x) (
+    exp(-pow(x - 0.65, 2) * 8);
+);
+
+/* ============================================================
+   GEN5 FUNCTION LIBRARY CLEANUP
+   ------------------------------------------------------------
+   REMOVE:
+     - fx_gaussian
+     - fx_exponential
+     - fx_logarithmic
+     - fx_90pct
+     - fx_apply
+   REASON:
+     Gen5 forbids curve zoo, nonlinear shaping, and domain mixing.
+     ARP now uses pure RR → CLT → PDF → ARP emission.
+   KEEP:
+     - rr_advance (RR domain)
+   ============================================================ */
+
+// Curve zoo removed (no nonlinear shaping in Gen5)
+/*
+function fx_gaussian(x)      { ... }
+function fx_exponential(x)   { ... }
+function fx_logarithmic(x)   { ... }
+function fx_90pct(x)         { ... }
+function fx_apply(x,id)      { ... }
+*/
+
+// RR remains (domain‑pure)
+
+
+// --------------------------------------------------------
+// RR
+// --------------------------------------------------------
+function rr_advance(rr_index, slice_count) (
+    (rr_index + 1) % slice_count;
+);
+
+function rr_select(rr_index) (
+    unified_midi_val[rr_index];
+);
+
+function rr_on_beat(beat_phase, last_beat_phase) (
+    // Detect beat boundary: beat_phase wrapped from >1 → 0
+    beat_phase < last_beat_phase;
+);
+
+/* ============================================================
+   GEN5 RMA REMOVAL
+   ------------------------------------------------------------
+   REMOVE:
+     - rma_map_note()
+     - all RMA placeholder comments
+     - all RMA scaffolding
+   REASON:
+     Gen5 ARP uses pure RR → CLT → PDF → ARP emission.
+     RMA is deprecated and must not exist in the live DSP path.
+   ============================================================ */
+
+// RMA placeholder removed (no smoothing stage in Gen5)
+
+/*
+function rma_map_note(val, min, max, curve_id) (
+    val;
+)
+*/
+
+// RR and ARP remain domain‑pure.
+
+// --------------------------------------------------------
+// ARP — VELOCITY + GATE + NOTE EMISSION
+// --------------------------------------------------------
+
+// === BPM Accent Engine ===
+function bpm_accent(beat_phase) (
+    // beat_phase normalized 0..1
+    beat_phase < 0.25 ? 1.20 :      // Beat 1
+    beat_phase < 0.50 ? 0.90 :      // Beat 2
+    beat_phase < 0.75 ? 1.10 :      // Beat 3
+                               0.90; // Beat 4
+);
+
+function arp_emit_note(channel, final_note, clt_velo, final_gate_ms) (
+    // Note-On
+    midisend(0, 0x90 | channel, final_note, clt_velo);
+
+    // Schedule Note-Off via gate timer
+    
+);
+
+function pattern_accent(idx, mode) local(n) (
+    n = slice_count > 1 ? idx / (slice_count - 1) : 0.0;
+
+    mode == 1 ? (0.80 + (n * 0.40)) :
+    (mode == 2 ? (1.20 - (n * 0.40)) :
+    (mode == 3 ? (0.80 + (1 - abs(1 - 2*n)) * 0.40) :
+    (mode == 4 ? 1.00 : 1.00)));
+);
+	
+// (all wave_* and wave_gen functions exactly as in 610, omitted here for brevity)
+// ... keep your existing wave_basic, wave_mseg_*, wave_flux_*, wave_gaussian_packet,
+// wave_blackman_harris, wave_hydrogen_2s, wave_gen, tanh_approx, etc.
+
+//----------------------------------------------------------
+// BASIC WAVES
+//----------------------------------------------------------
+function wave_basic(type, t)(
+  t = t - floor(t);
+
+  type == 0 ? ( sin(2*$pi*t) ) :
+  type == 1 ? ( 2*t - 1 ) :
+  type == 2 ? ( t < 0.5 ? 1 : -1 ) :
+  type == 3 ? ( t < 0.5 ? (4*t - 1) : (-4*t + 3) ) :
+  type == 4 ? ( rand(1)*2 - 1 ) :
+  type == 5 ? ( sin(2*$pi*t) * sin(6*$pi*t) ) :
+  type == 6 ? ( sin(2*$pi*t) * (1 - abs(sin(2*$pi*t))) ) :
+  type == 7 ? ( exp(-t*t)*2 - 1 ) :
+  type == 8 ? ( 0 ) :
+              ( sin(2*$pi*t) );
+);
+
+//----------------------------------------------------------
+// MSEG WAVES (placeholders to compile)
+//----------------------------------------------------------
+function wave_mseg_rhr(t)(
+  t = t - floor(t);
+  t < 0.33 ? (t/0.33) :
+  t < 0.66 ? 1 :
+            (1 - (t-0.66)/0.34);
+);
+
+function wave_mseg_risefall(t)(
+  t = t - floor(t);
+  t < 0.5 ? (t/0.5) : (1 - (t-0.5)/0.5);
+);
+
+function wave_mseg_stepgate(t)(
+  t = t - floor(t);
+  t < 0.25 ? 0 :
+  t < 0.5  ? 1 :
+  t < 0.75 ? 0.5 :
+             0;
+);
+
+function wave_mseg_multistep_env(t)(
+  t = t - floor(t);
+  t < 0.25 ? (t/0.25) :
+  t < 0.5  ? 1 :
+  t < 0.75 ? (1 - (t-0.5)/0.25) :
+             0;
+);
+
+function wave_mseg_4step_gate(t)(
+  t = t - floor(t);
+  t < 0.25 ? 1 :
+  t < 0.5  ? 0 :
+  t < 0.75 ? 1 :
+             0;
+);
+
+function wave_mseg_highlow_pulse(t)(
+  t = t - floor(t);
+  t < 0.5 ? 1 : -1;
+);
+
+function wave_mseg_highmidlow_cycle(t)(
+  t = t - floor(t);
+  t < 0.33 ? 1 :
+  t < 0.66 ? 0 :
+             -1;
+);
+
+function wave_mseg_alt_peaks(t)(
+  t = t - floor(t);
+  t < 0.25 ? 1 :
+  t < 0.5  ? 0.5 :
+  t < 0.75 ? 1 :
+             0.5;
+);
+
+function wave_mseg_sawcycle(t)(
+  t = t - floor(t);
+  2*t - 1;
+);
+
+//----------------------------------------------------------
+// TANH APPROX
+//----------------------------------------------------------
+function tanh_approx(x)(
+  e2x = exp(2*x);
+  (e2x - 1) / (e2x + 1);
+);
+
+//----------------------------------------------------------
+// SPECIAL WAVES
+//----------------------------------------------------------
+function wave_tanh_sat(t)(
+  tanh_approx(t*3);
+);
+
+function wave_flux_low(t)(
+  sin(2*$pi*t) * (0.5 + 0.5*sin(0.5*$pi*t));
+);
+
+function wave_flux_mod(t)(
+  sin(2*$pi*t) * (0.5 + 0.5*sin(2*$pi*t));
+);
+
+function wave_gaussian_packet(t)(
+  t = t - floor(t);
+  exp(-((t-0.5)*(t-0.5))*40)*2 - 1;
+);
+
+function wave_blackman_harris(t) local(a0,a1,a2,a3,w)(
+  t = t - floor(t);
+  a0 = 0.35875;
+  a1 = 0.48829;
+  a2 = 0.14128;
+  a3 = 0.01168;
+  w = a0
+    - a1*cos(2*$pi*t)
+    + a2*cos(4*$pi*t)
+    - a3*cos(6*$pi*t);
+  (w*2 - 1);
+);
+
+function wave_hydrogen_2s(t)(
+  t = t - floor(t);
+  (2 - t)*exp(-t)*2 - 1;
+);
+
+//----------------------------------------------------------
+// GEOMORPHIC + FLUX-IN-FLUX WAVES (NEW)
+//----------------------------------------------------------
+function wave_geomorph(t) local(raw)(
+    t = t - floor(t);
+    raw = (sin(2*$pi*t) + cos(pow(3,1.01)*t)) * 0.2 + 0.45;
+    (raw - 0.45) / 0.45;
+);
+
+function wave_flux_tight(t) local(raw)(
+    t = t - floor(t);
+    raw = (sin(2*$pi*t) + cos(pow(3,3)*t)) * 0.2 + 0.5;
+    (raw - 0.5) / 0.5;
+);
+
+function wave_flux_even(t) local(raw)(
+    t = t - floor(t);
+    raw = (sin(2*$pi*t) + cos(pow(2.8,2)*t)) * 0.35 + 0.5;
+    (raw - 0.5) / 0.5;
+);
+
+//----------------------------------------------------------
+// IRRATIONAL EVOLVER (WAVE TYPE 29)
+//----------------------------------------------------------
+EVOLVE_FREQ_IRRATIONAL = pow(2.25, 1.2); // ~2.646..., incommensurate with 2*$pi
+
+function wave_irrational_evolver(t_norm) local(raw, t_global)(
+  t_norm = t_norm - floor(t_norm);
+
+  // Evolving global time (never resets)
+  t_global = t_norm + beat_phase * 4;   // multiplier controls evolution speed
+
+  raw = (sin(2*$pi*t_global) + cos(EVOLVE_FREQ_IRRATIONAL*t_global)) * 0.2 + 0.5;
+
+  (raw - 0.5) / 0.5;
+);
+
+//----------------------------------------------------------
+// RANDOM CURVE BLEND (Option 3)
+//----------------------------------------------------------
+function blend_random_curve(a, b)
+(
+    w = rand(1);
+    curve = (3*w*w - 2*w*w*w);       // smoothstep
+    (1-curve)*a + curve*b;
+);
+
+//----------------------------------------------------------
+// NOISE MOD BLEND (Option 7)
+//----------------------------------------------------------
+function blend_noise_mod(a, b)
+(
+    n = (rand(1)*2 - 1) * 0.25;
+    (a*(1-n)) + (b*n);
+);
+
+//----------------------------------------------------------
+// CYCLE RANDOM BLEND (Option 9)
+//----------------------------------------------------------
+function blend_cycle_random(a, b)
+(
+    w = rand(1) * (active_slice / max(slice_count,1));
+    (1-w)*a + w*b;
+);
+
+ //----------------------------------------------------------
+ // GAUSSIAN FOG AND DECOMPOSITION BLENDS
+ //----------------------------------------------------------
+
+ // Box-Muller Gaussian generator
+ function fog_gauss(sigma)
+ local(u1,u2,z0)
+ (
+     u1 = rand(1); u1 == 0 ? u1 = 0.00001;
+     u2 = rand(1);
+     z0 = sqrt(-2*log(u1)) * cos(2*$pi*u2);
+     z0 * sigma;
+ );
+
+ //==========================================================
+ // 2-WAVE DECOMPOSITION ENGINE
+ //==========================================================
+
+ function decomp2(a, b, mode_decomp, mode_present)
+ local(weight1, weight2, r, wA1, wA2, a_decomp)
+ (
+     // weight generation
+     mode_decomp == 0 ? (
+         // wave-driven
+         weight1 = abs(b);
+     ) :
+     mode_decomp == 1 ? (
+         // random
+         r = rand(1);
+         weight1 = r;
+     ) :
+     (
+         // hybrid
+         r = rand(1);
+         // mix(abs(b), r, slider_mix) rewritten for JSFX:
+         weight1 = abs(b) + (r - abs(b)) * slider_mix;
+     );
+
+     weight1 = min(max(weight1, 0), 1);
+     weight2 = 1 - weight1;
+
+     // components
+     wA1 = a * weight1;
+     wA2 = a * weight2;
+
+     // presentation
+     mode_present == 0 ? (
+         wA1;
+     ) :
+     mode_present == 1 ? (
+         (active_slice % 2 == 0) ? wA1 : wA2;
+     ) :
+     (
+         a_decomp = wA1 + wA2;
+         // mix(a_decomp, b, slider_blend) rewritten:
+         a_decomp + (b - a_decomp) * slider_blend;
+     );
+ );
+
+ //==========================================================
+ // ORIGINAL FOG MODES (unchanged)
+ //==========================================================
+
+ function blend_fog(a, b)
+ (
+     sigma = 0.15;
+     g = fog_gauss(sigma);
+     0.5*(a + g) + 0.5*(b + g);
+ );
+
+ function blend_fogA(a, b)
+ (
+     sigma = 0.15;
+     a + fog_gauss(sigma);
+ );
+
+ function blend_fogB(a, b)
+ (
+     // *** REPLACED BY DECOMPOSITION MODE ***
+     decomp2(a, b, 0, 0); // wave-driven, single
+ );
+
+ function blend_fog_multiply(a, b)
+ (
+     sigma = 0.15;
+     (a + fog_gauss(sigma)) * (b + fog_gauss(sigma));
+ );
+
+ function blend_fog_weighted(a, b)
+ (
+     // *** REPLACED BY DECOMPOSITION MODE ***
+     decomp2(a, b, 1, 1); // random, cycle
+ );
+
+ function blend_fog_soft(a, b)
+ (
+     // *** REPLACED BY DECOMPOSITION MODE ***
+     decomp2(a, b, 2, 2); // hybrid, blend
+ );
+
+ function blend_fog_harmonic(a, b)
+ (
+     sigma = 0.15;
+     sin(3*a) + fog_gauss(sigma);
+ );
+
+ function blend_fog_phasewarp(a, b)
+ (
+     sigma = 0.15;
+     sin(a + fog_gauss(sigma));
+ );
+
+ function blend_fog_cycle(a, b)
+ (
+     sigma = 0.15;
+     w = (active_slice / max(slice_count,1));
+     a + fog_gauss(sigma*w);
+ );
+
+ function blend_fog_clt(a, b)
+ (
+     sigma = 0.15;
+     a + fog_gauss(sigma * clt_pos);
+ );
+
+ function blend_dotfog(a, b)
+ (
+     sigma = 0.35;
+     u1 = rand(1); u1 == 0 ? u1 = 0.00001;
+     u2 = rand(1);
+     g = sqrt(-2*log(u1)) * cos(2*$pi*u2) * sigma;
+     a + g;
+ );
+
+//----------------------------------------------------------
+// WAVE GENERATOR DISPATCH
+//----------------------------------------------------------
+
+////////////////////////////////////////////////////////////
+// GEN5 — FILTER OPERATORS (Category B)
+////////////////////////////////////////////////////////////
+
+// --- LP Filter ---
+lp_prev = 0;
+function lp1(x, a) (
+    lp_prev = (1-a)*x + a*lp_prev;
+    lp_prev;
+);
+
+// --- Pinkify (nonlinear spectral tilt) ---
+pink_prev = 0;
+function pinkify(x) (
+    pink_prev = x + 0.68*pink_prev;
+    pink_prev;
+);
+
+
+function lpnoise(x) ( lpnoise_prev = 0.50*x + 0.50*lpnoise_prev; lpnoise_prev; );
+
+
+// --- LPNoise Shade ---
+lpnoise_prev = 0;
+function lpnoise(x) (
+    lpnoise_prev = 0.50*x + 0.50*lpnoise_prev;
+    lpnoise_prev;
+);
+
+// --- BP Split (real 2‑pole band‑pass) ---
+bp_prev  = 0;
+bp_prev2 = 0;
+function bp(x) (
+    bp_prev  = bp_prev  + 0.12 * (x - bp_prev);
+    bp_prev2 = bp_prev2 + 0.12 * (bp_prev - bp_prev2);
+    bp_prev2;
+);
+
+// --- FIR Smooth (5‑tap weighted) ---
+fir_prev1 = 0;
+fir_prev2 = 0;
+fir_prev3 = 0;
+fir_prev4 = 0;
+function fir_smooth(x) (
+    out = (0.30*x + 0.25*fir_prev1 + 0.20*fir_prev2 + 0.15*fir_prev3 + 0.10*fir_prev4);
+    fir_prev4 = fir_prev3;
+    fir_prev3 = fir_prev2;
+    fir_prev2 = fir_prev1;
+    fir_prev1 = x;
+    out;
+);
+
+function wave_gen(type, t_norm)(
+  t_norm = t_norm - floor(t_norm);
+
+  // --- New Noise Waves ---
+  type == PINK_NOISE ? (
+      pinkify(rand(1)*2 - 1)
+  ) :
+  type == LP_NOISE ? (
+      lp1(rand(1)*2 - 1, 0.90)
+  ) :
+  
+  type == WAVE_IRRATIONAL_EVOLVER ? (
+    wave_irrational_evolver(t_norm)
+) :
+
+  type == 9  ? wave_mseg_rhr(t_norm) :
+  type == 10 ? wave_mseg_risefall(t_norm) :
+  type == 11 ? wave_mseg_stepgate(t_norm) :
+  type == 12 ? wave_mseg_multistep_env(t_norm) :
+  type == 13 ? wave_mseg_4step_gate(t_norm) :
+  type == 14 ? wave_mseg_highlow_pulse(t_norm) :
+  type == 15 ? wave_mseg_highmidlow_cycle(t_norm) :
+  type == 16 ? wave_mseg_alt_peaks(t_norm) :
+  type == 17 ? wave_mseg_sawcycle(t_norm) :
+
+  type == 18 ? wave_tanh_sat(t_norm) :
+  type == 19 ? wave_flux_low(t_norm) :
+  type == 20 ? wave_flux_mod(t_norm) :
+  type == 21 ? wave_gaussian_packet(t_norm) :
+  type == 22 ? wave_blackman_harris(t_norm) :
+  type == 23 ? wave_hydrogen_2s(t_norm) :
+  type == 24 ? wave_geomorph(t_norm) :
+  type == 25 ? wave_flux_tight(t_norm) :
+  type == 26 ? wave_flux_even(t_norm) :
+
+  wave_basic(type, t_norm);
+);
+
+//----------------------------------------------------------
+// AB BLEND (FULL DISPATCHER 0–24)
+//----------------------------------------------------------
+
+function blend_fixed(a, b, op)
+(
+    op == 0  ? (a + b) :
+    op == 1  ? (a * b) :
+    op == 2  ? (0.5 * (a + b)) :
+    op == 3  ? (a < b ? a : b) :
+    op == 4  ? (-a) :
+    op == 5  ? (a) :
+
+    // NEW AB BLEND OPS
+    op == 6  ? blend_random_curve(a, b) :
+    op == 7  ? blend_noise_mod(a, b) :
+    op == 8  ? blend_cycle_random(a, b) :
+
+    op == 9  ? blend_fog(a, b) :
+    op == 10 ? blend_fogA(a, b) :
+	op == 11 ? decomp2(a, b, 0, 0) :    // wave-driven, single
+    op == 12 ? blend_fog_multiply(a, b) :
+    op == 13 ? decomp2(a, b, 1, 1) :    // random, cycle
+    op == 14 ? decomp2(a, b, 2, 2) :    // hybrid, blend
+    op == 15 ? blend_fog_harmonic(a, b) :
+    op == 16 ? blend_fog_phasewarp(a, b) :
+    op == 17 ? blend_fog_cycle(a, b) :
+    op == 18 ? blend_fog_clt(a, b) :
+	op == 19 ? blend_dotfog(a, b) :
+
+    // fallback
+    (a + b);
+);
+
+
+////////////////////////////////////////////////////////////
+// GEN5 — CATEGORY B FILTERED BLENDS (AB Filtered By C)
+////////////////////////////////////////////////////////////
+
+function blend_soft(a, b, w) (
+    (1 - w) * a + w * b;
+);
+
+// B1 — AB Filtered By C Pinkify Modulated
+function blend_filter_pinkmod(A, B, w) (
+    blend_soft(A, pinkify(A + 0.1*B), w);
+);
+
+// B2 — AB Filtered By C LPNoise Shade
+function blend_filter_lpnoise(A, B, w) (
+    lpnoise(blend_soft(A, B, w));
+);
+
+// B3 — AB Filtered By C BP Split Parallel
+function blend_filter_bpsplit(A, B, w) (
+    blend_soft(bp(A), bp(B), w);
+);
+
+// B4 — AB Filtered By C FIR Smooth
+function blend_filter_firsmooth(A, B, w) (
+    fir_smooth(blend_soft(A, B, w));
+);
+
+function blend_random_weight(AB_r, C_r, w) (
+    (1 - w) * AB_r + w * C_r;
+);
+
+//----------------------------------------------------------
+// ABC BASIC BLEND
+//----------------------------------------------------------
+function ABC_basic_blend(AB_r, C_r, mode) local(smooth_c)(
+  smooth_c = (3*C_r*C_r) - (2*C_r*C_r*C_r);
+
+  mode == 0 ? ( 0.5*AB_r + 0.5*C_r ) :
+  mode == 1 ? ( 0.25*AB_r + 0.25*C_r ) :
+  mode == 2 ? ( 0.62*AB_r + 0.62*C_r ) :
+  mode == 3 ? ( -(0.5*AB_r + 0.5*C_r) ) :
+  mode == 4 ? ( AB_r + sqrt(abs(C_r)) ) :
+  mode == 5 ? ( AB_r - sqrt(abs(C_r)) ) :
+  mode == 6 ? ( AB_r * smooth_c ) :
+              ( 0.5*AB_r + 0.5*C_r );
+);
+
+// Category A + B Dispatcher
+function ABC_blend_dispatch(AB_r, C_r, mode)
+(
+    // Category A — Soft Blends
+    mode == Soft05 ? blend_soft(AB_r, C_r, 0.95) :
+    mode == Soft10 ? blend_soft(AB_r, C_r, 0.90) :
+    mode == Soft25 ? blend_soft(AB_r, C_r, 0.75) :
+    mode == Soft40 ? blend_soft(AB_r, C_r, 0.60) :
+    mode == Soft80 ? blend_soft(AB_r, C_r, 0.20) :
+    mode == Soft90 ? blend_soft(AB_r, C_r, 0.10) :
+	mode == Soft60 ? blend_soft(AB_r, C_r, 0.40) :
+
+
+    // Category B — Filtered Blends
+    mode == MODE_FILTER_PINKMOD   ? blend_filter_pinkmod(AB_r, C_r, 0.5) :
+    mode == MODE_FILTER_LPNOISE   ? blend_filter_lpnoise(AB_r, C_r, 0.5) :
+    mode == MODE_FILTER_BPSPLIT   ? blend_filter_bpsplit(AB_r, C_r, 0.5) :
+    mode == MODE_FILTER_FIRSMOOTH ? blend_filter_firsmooth(AB_r, C_r, 0.5) :
+    mode == MODE_RANDOM_WEIGHT ? blend_random_weight(AB_r, C_r, rand_w) :
+    mode == MODE_FILTER_FIRSMOOTH_CYCLE ? blend_filter_firsmooth(AB_r, C_r, 0.35) :
+
+	mode == ABC_DOTGAUSSIAN ? blend_soft(AB_r, C_r, 0.40) :
+    mode == ABC_DOTNEBULA ? blend_filter_firsmooth(AB_r, C_r, 0.35) :
+    mode == ABC_DOTCYCLEBURST ? (
+    // DotCycleBurst DSP identity: energy-driven burst coloration
+    0.5*AB_r + 0.5*C_r + 0.15*(AB_r * C_r) * slice_energy
+) :
+    // Category C — Basic ABC Modes
+    ABC_basic_blend(AB_r, C_r, mode);
+);
+
+//----------------------------------------------------------
+// Phase‑align cycle cur_idx to cycle ref_idx (256 samples)
+//----------------------------------------------------------
+
+function align_cycle_phase(ref_idx, cur_idx) local(ref_start, cur_start, i, shift, score, best_shift, best_score)(
+
+    // (1) extract the two cycles
+    ref_start = ref_idx * 256;
+    cur_start = cur_idx * 256;
+
+    i = 0;
+    loop(256,
+        ref_cycle[i] = all64c_samples[ref_start + i];
+        cur_cycle[i] = all64c_samples[cur_start + i];
+        i += 1;
+    );
+
+    // (2) circular cross‑correlation over 256 shifts
+    best_shift = 0;
+    best_score = -1000000000; // legal JSFX
+
+    shift = 0;
+    loop(256,
+        score = 0;
+
+        i = 0;
+        loop(256,
+            score += ref_cycle[i] * cur_cycle[(i + shift) % 256];
+            i += 1;
+        );
+
+        score > best_score ? (
+            best_score = score;
+            best_shift = shift;
+        );
+
+        shift += 1;
+    );
+
+    // (3) apply best rotation
+    i = 0;
+    loop(256,
+        tmp_cycle[i] = cur_cycle[(i + best_shift) % 256];
+        i += 1;
+    );
+
+    // (4) write aligned cycle back
+    i = 0;
+    loop(256,
+        all64c_samples[cur_start + i] = tmp_cycle[i];
+        i += 1;
+    );
+);
+
+// Increment evolution counter once per completed cycle
+cycle_counter += 1;
+
+// === Stage‑4 Phase‑1: Backend State ===
+bpm = 120;                // default BPM
+beat_phase = 0;           // accumulates beat position
+beat_inc = 0;             // computed from BPM
+
+velocity_min = 50;        // default (Golden Register)
+velocity_max = 120;
+central_tendency_mode = 0; // 0=90%max, 1=Gaussian, 2=Exponential, 3=Logarithmic
+
+////////////////////////////////////////////////////////////
+// @block  (GEN5 FINAL — RR + PDF + CLT Velocity + CLT Gate)
+////////////////////////////////////////////////////////////
+
+@block
+
+
+//----------------------------------------------------------
+// 0. Tempo + Beat Phase
+//----------------------------------------------------------
+bpm = tempo > 0 ? tempo : 120;
+beats_per_sec   = bpm / 60.0;
+beat_inc_sample = beats_per_sec / srate;
+
+// Hard-sync beat_phase to DAW timeline when playing
+(play_state & 1) ? (
+    beat_phase = beat_position - floor(beat_position);
+);
+
+// Transport stop protection
+!(play_state & 1) && (last_play_state & 1) ? (
+    held_note >= 0 ? (
+        midisend(0, 0x80 | 0, held_note, 0);
+        held_note = -1;
+    );
+    midisend(0, 0xB0 | 0, 123, 0);
+);
+last_play_state = play_state;
+
+// Beat trigger on wrap
+beat_trigger = 0;
+last_beat_phase > beat_phase ? beat_trigger = 1;
+last_beat_phase = beat_phase;
+
+//----------------------------------------------------------
+// 1. ARP Step Clock (BPM-synced)
+//----------------------------------------------------------
+beat_len_sec      = 60 / bpm;
+
+//----------------------------------------------------------
+// NOTE DENSITY → ARP STEP FREQUENCY (Modal Randomness Emulation)
+//----------------------------------------------------------
+
+// Normalize density slider (1–100 → 0–1)
+density_norm = slider12 / 100;
+
+// Modal Randomness parameters
+MIN_NPB = 0.25;   // minimum notes per beat
+MAX_NPB = 8.0;    // maximum notes per beat
+
+// Compute notes per beat from density
+notes_per_beat = MIN_NPB + density_norm * (MAX_NPB - MIN_NPB);
+
+// Compute ARP step interval (inverse of notes per beat)
+step_interval_sec = beat_len_sec / notes_per_beat;
+step_interval_spl = step_interval_sec * srate;
+
+arp_step_counter += samplesblock;
+step_trigger = 0;
+arp_step_counter >= step_interval_spl ? (
+    arp_step_counter -= step_interval_spl;
+    step_trigger = 1;
+);
+
+//----------------------------------------------------------
+// 2. Pattern Index - linear step counter increments once per ARP step
+//----------------------------------------------------------
+step_trigger ? (
+    arp_index += 1;
+    arp_index >= slice_count ? arp_index = 0;
+);
+
+----------------------------------------------------------
+ // 3. RR Index Advance (GEN5: advance ONCE)
+ //----------------------------------------------------------
+ step_trigger ? (
+     rr_index = rr_advance(rr_index, slice_count);
+ );
+ //----------------------------------------------------------
+ // 4. RR NOTE OUT (GEN5: preserved, non-normalized)
+ //----------------------------------------------------------
+rr_note_out = unified_midi_val[rr_index];   // restore RR → note selection
+
+//----------------------------------------------------------
+// 4. CLT Velocity (GEN5: preserved, non-normalized)
+//----------------------------------------------------------
+active_slice = rr_index;
+clt_pos = clt_generate();
+
+//----------------------------------------------------------
+// 5. CLT Gate Duration (GEN5: non-normalized, range-based)
+//----------------------------------------------------------
+final_gate_ms = range_note_ms_min
+               + clt_pos * (range_note_ms_max - range_note_ms_min);
+
+//----------------------------------------------------------
+// 6. NOTE ON (GEN5 emission)
+//----------------------------------------------------------
+// IMPORTANT:
+// rr_note_out == 0 is treated as SILENCE.
+// MIDI note number 0 is a real pitch (C‑1), but this engine
+// intentionally suppresses it by requiring rr_note_out > 0
+// for Note-On emission. Velocity 0 still acts as Note-Off.
+
+////////////////////////////////////////////////////////////
+// GEN5 GATE-LENGTH MODEL (Gate CLT Peak + True Random)
+// --------------------------------------------------------
+// • Gate CLT is defined ONLY by clt_peak_norm (NOT clt_pos)
+// • Slider left  → full random gate
+// • Slider right → full Gate CLT
+// • Middle       → blend
+////////////////////////////////////////////////////////////
+
+// FIXED Gate CLT Peak (normalized 0–1)
+clt_peak_norm = 0.75;
+
+// Gate CLT mapped into ms domain
+clt_gate_ms = range_note_ms_min
+            + clt_peak_norm * (range_note_ms_max - range_note_ms_min);
+
+// Pure random gate (uniform)
+gate_rand_ms = range_note_ms_min
+             + rand(1) * (range_note_ms_max - range_note_ms_min);
+
+// Normalize slider
+conv_norm = (wave_conveyor_speed - 0.0001) / (0.20 - 0.0001);
+conv_norm = max(0, min(conv_norm, 1));
+
+// Polarity: left=random, right=CLT
+clt_mag  = conv_norm;
+rand_mag = 1 - conv_norm;
+
+// Blend Gate CLT vs Random
+final_gate_ms = clt_mag  * clt_gate_ms
+              + rand_mag * gate_rand_ms;
+
+
+step_trigger ? (
+
+    //------------------------------------------------------
+    // 6A. NOTE SELECTION (rr_note_out check)
+    //------------------------------------------------------
+    rr_note_out < 1 ? (
+
+        // Silence branch
+        final_note = 0;
+        clt_velo   = 0;
+        held_note  = -1;
+
+    ) : (
+
+        //--------------------------------------------------
+        // 6B. PDF (Gen5 Note Domain Shaping)
+        //--------------------------------------------------
+        
+		// --------------------------------------------------
+// WSM‑POW (Weighted Sum Model – Product Of Weights)
+// Gen5 Probabilistic Note Distribution Model
+// Drop‑in replacement for M4 block
+// --------------------------------------------------
+
+// INPUTS (already computed upstream in Gen5 architecture)
+// rr_note_out      : RR domain note (0..127)
+// rand_w           : random width (0..1)
+// clt_pos          : CLT PDF position (0..1)
+// range_note_min   : instrument min note
+// range_note_max   : instrument max note
+// slider4          : magnetism slider (0..1)
+
+// --------------------------------------------------
+// COLUMN 1: weight = slider4
+// --------------------------------------------------
+weight = slider4;
+
+// --------------------------------------------------
+// COLUMN 2: inverse_weight = 1 - slider4
+// --------------------------------------------------
+inverse_weight = 1 - weight;
+
+// --------------------------------------------------
+// COLUMN 3: cltp = range_note_max * 0.9
+// --------------------------------------------------
+cltp = range_note_max * 0.9;
+
+// --------------------------------------------------
+// COLUMN 4: rr_note_out (already computed upstream)
+// --------------------------------------------------
+// rr_note_out is passed in from RR domain
+
+// --------------------------------------------------
+// COLUMN 5: rand_w (already computed upstream)
+// --------------------------------------------------
+// rand_w is refreshed every 512 samples
+
+// --------------------------------------------------
+// COLUMN 6: pow = weight * inverse_weight
+// --------------------------------------------------
+pow = weight * inverse_weight;
+
+// --------------------------------------------------
+// COLUMN 7: rr_share = rr_note_out * inverse_weight
+// --------------------------------------------------
+rr_share = rr_note_out * inverse_weight;
+
+// --------------------------------------------------
+// COLUMN 8: cltp_share = cltp * weight
+// --------------------------------------------------
+cltp_share = cltp * weight;
+
+// --------------------------------------------------
+// COLUMN 9: rand_share = ((cltp * rr_note_out)/2 * pow) * rand_w
+// --------------------------------------------------
+rand_share = ((cltp * rr_note_out) * 0.5 * pow) * rand_w * 0.015;
+
+// --------------------------------------------------
+// COLUMN 10: damped_share_sum = (rr_share + cltp_share + rand_share) * 0.51
+// --------------------------------------------------
+damped_share_sum = (rr_share + cltp_share + rand_share * 0.51);
+
+// --------------------------------------------------
+// COLUMN 11: final_out = Round(Sum of Shares)
+// --------------------------------------------------
+
+final_note = floor(damped_share_sum + 0.5);
+
+////////////////////////////////////////////////////////////
+// GEN5 NOTE-LENGTH MODEL (Corrected Patch #2)
+// --------------------------------------------------------
+// Restores full note-length diversity by:
+// • exponent shaping directly on CLT
+// • controlled blend toward CLT Peak
+// • avoids collapse toward lower bound
+////////////////////////////////////////////////////////////
+
+// 1. Exponent shaping directly on CLT
+clt_shaped = pow(clt_pos, gen5_pow_exp);
+
+// 2. Blend toward CLT Peak
+peak_weight = 0.25;   // adjustable later
+clt_final = (1 - peak_weight) * clt_shaped
+          + peak_weight * gen5_clt_peak_norm;
+
+// 3. Clamp
+clt_final = max(0, min(clt_final, 1));
+
+// 4. Map into note-length range
+final_gate_ms = range_note_ms_min
+              + clt_final * (range_note_ms_max - range_note_ms_min);
+
+// Compute frequency from MIDI note
+final_freq = 440 * exp((final_note - 69) / 12 * log(2));
+
+        //--------------------------------------------------
+        // 6C. VELOCITY (CLT → ARP)
+        //--------------------------------------------------
+
+        // Raw CLT velocity (pre‑magnetism)
+        vel = velocity_min + clt_pos * (velocity_max - velocity_min);
+        clt_velo = floor(vel + 0.5);
+
+        // Velocity Magnetism (Wave A Phase as magnetic factor)
+        velo_strength = wave_a_phase;   // default 0.15
+
+        //------------------------------------------------------
+        // DIRECTIVE 5 — Method‑1 Containment (Bounded PDF)
+        //------------------------------------------------------
+        clt_pos = max(0, min(clt_pos, 1));   // ensure CLT ∈ [0,1]
+
+        vel = velocity_min + clt_pos * (velocity_max - velocity_min);
+        clt_velo = floor(vel + 0.5);
+
+        //------------------------------------------------------
+        // DIRECTIVE 4C — Hybrid Magnetism (PDF‑Shaping Model)
+        //------------------------------------------------------
+        center_vel = 85;   // musical midpoint
+        norm_vel   = (clt_velo - center_vel) / (velocity_max - velocity_min);
+
+        shaped_vel = norm_vel + velo_strength * (norm_vel*norm_vel - norm_vel);
+
+        final_velo = center_vel + shaped_vel * (velocity_max - velocity_min);
+        final_velo = floor(final_velo + 0.5);
+
+        // ARP velocity now owns the magnetized velocity
+        clt_velo = final_velo;
+
+        //--------------------------------------------------
+        // 6D. NOTE-OFF (previous note)
+        //--------------------------------------------------
+        held_note > 0 ? (
+            midisend(0, 0x80 | 0, held_note, 0);
+        );
+
+        //--------------------------------------------------
+        // 6E. EMIT NOTE (ARP output)
+        //--------------------------------------------------
+        held_note = final_note;
+        arp_emit_note(0, final_note, clt_velo, final_gate_ms);
+
+        //--------------------------------------------------
+        // 6F. GATE TIMER INITIALIZATION
+        //--------------------------------------------------
+        gate_steps = ceil(final_gate_ms / (step_interval_sec * 1000));
+        gate_steps_remaining = gate_steps;
+
+    );
+);
+
+ //----------------------------------------------------------
+ // 6G. GATE TIMER EXPIRATION (GEN5)
+ //----------------------------------------------------------
+gate_steps_remaining > 0 ? (
+    gate_steps_remaining -= 1;
+
+    gate_steps_remaining == 0 ? (
+        held_note >= 0 ? (
+            midisend(0, 0x80 | 0, held_note, 0);
+            held_note = -1;
+        );
+    );
+);
+
+//----------------------------------------------------------
+// GEN5 DASHBOARD HELPERS (place in @block BEFORE @gfx)
+//----------------------------------------------------------
+
+// 1. Slice RMS (energy)
+function compute_slice_rms(slice_idx)
+local(sum, n, start, i)
+(
+    n = 256 / max(slice_count,1);
+    start = slice_idx * n;
+
+    sum = 0;
+    i = 0;
+    loop(n,
+        v = all64c_samples[start + i];
+        sum += v*v;
+        i += 1;
+    );
+
+    sqrt(sum / n);
+);
+
+// 2. Slice Entropy (randomness)
+function compute_slice_entropy(slice_idx)
+local(ent, n, start, i, prev, v)
+(
+    n = 256 / max(slice_count,1);
+    start = slice_idx * n;
+
+    ent = 0;
+    prev = all64c_samples[start];
+
+    i = 1;
+    loop(n-1,
+        v = all64c_samples[start + i];
+        ent += abs(v - prev);
+        prev = v;
+        i += 1;
+    );
+
+    ent;
+);
+
+// 3. Samples per slice
+samples_per_slice = 256 / max(slice_count,1);
+
+// 4. Active MIDI value (already computed in GFX bar loop)
+active_midi_val = unified_midi_val[active_slice];
+
+// 6. PDF velocity factor (store shaped CLT value)
+pdf_velo_factor = pdf_note_domain(cltp);
+
+////////////////////////////////////////////////////////////
+// @sample
+////////////////////////////////////////////////////////////
+
+@sample
+
+//----------------------------------------------------------
+// GEN5 PHASE ENGINE (256 samples per cycle)
+//----------------------------------------------------------
+phase_inc = 1/256;
+phase += phase_inc;
+phase >= 1 ? phase -= 1;
+
+t_norm = phase;
+
+//----------------------------------------------------------
+// RAW WAVE SOURCES
+//----------------------------------------------------------
+A_r = wave_gen(slider1, t_norm + slider4);
+B_r = wave_gen(slider2, t_norm);
+C_r = wave_gen(slider6, t_norm);
+
+// AB Stage
+AB_r = blend_fixed(A_r, B_r, slider3);
+
+// ABC Stage
+ABC_r = ABC_blend_dispatch(AB_r, C_r, slider7);
+
+ABC_r *= amplitude_gain;
+ABC_mode = slider7|0;
+
+//----------------------------------------------------------
+// GEN5 CYCLE INDEXING
+//----------------------------------------------------------
+
+unified_midi_val[slice_idx] = floor(slice_norm * 127);
+sample_counter += 1;
+cycle_sample_idx = sample_counter % 256;
+cycle_idx        = floor(sample_counter / 256) % 64;
+aligned_index    = cycle_idx * 256 + cycle_sample_idx;
+
+//----------------------------------------------------------
+// ABC Cycle-Pattern Modes (7–10)
+//----------------------------------------------------------
+cycle_mod = cycle_idx % 16;
+
+ABC_mode == 7 ? (
+    // Mode 7: A / Silence / C
+    cycle_mod < 4  ? ( ABC_r = A_r; ) :
+    cycle_mod < 8  ? ( ABC_r = 0;   ) :
+                     ( ABC_r = C_r; );
+
+) : ABC_mode == 8 ? (
+    // Mode 8: A / B+C / C / A*B
+    cycle_mod < 2  ? ( ABC_r = A_r; ) :
+    cycle_mod < 6  ? ( ABC_r = B_r + C_r; ) :
+    cycle_mod < 14 ? ( ABC_r = C_r; ) :
+                     ( ABC_r = A_r * B_r; );
+
+) : ABC_mode == 9 ? (
+    // Mode 9: A / B / C / A
+    cycle_mod < 4  ? ( ABC_r = A_r; ) :
+    cycle_mod < 8  ? ( ABC_r = B_r; ) :
+    cycle_mod < 12 ? ( ABC_r = C_r; ) :
+                     ( ABC_r = A_r; );
+
+) : ABC_mode == 10 ? (
+    // Mode 10: A / A*B / B / C
+    cycle_mod < 4  ? ( ABC_r = A_r; ) :
+    cycle_mod < 8  ? ( ABC_r = A_r * B_r; ) :
+    cycle_mod < 12 ? ( ABC_r = B_r; ) :
+                     ( ABC_r = C_r; );
+
+) : (
+    ABC_r = ABC_r; // default (modes 0–6 use ABC_basic_blend)
+	
+ABC_mode == 30 ? ( // Mode 30: RandomCycleBlend
+    cycle_sample_idx == 0 ? (
+        rand_choice = (rand(1) < 0.5);
+    );
+    ABC_r = rand_choice ? A_r : B_r;
+) :
+
+ABC_mode == 31 ? ( // Mode 31: TimeBiasBlend (AB short, C long)
+    cycle_mod < 2 ? ( ABC_r = AB_r ) : ( ABC_r = C_r );
+) :
+
+( ABC_r = ABC_r; ); // default (modes 0–6 use ABC_basic_blend)
+	
+);
+
+//----------------------------------------------------------
+// WRITE RAW ABC_r INTO THE 64‑CYCLE BUFFER
+//----------------------------------------------------------
+all64c_samples[aligned_index] = ABC_r;
+
+(aligned_index % 512 == 0) ? (
+    rand_w = rand(1.0);
+);
+
+//----------------------------------------------------------
+// PHASE‑ALIGNMENT BETWEEN CYCLES
+//----------------------------------------------------------
+cycle_sample_idx == 255 && cycle_idx > 0 ? (
+    align_cycle_phase(cycle_idx - 1, cycle_idx);
+);
+
+//----------------------------------------------------------
+// BEAT ENGINE
+//----------------------------------------------------------
+last_beat_phase = beat_phase;
+beat_phase += beat_inc_sample;
+beat_phase >= 1 ? beat_phase -= 1;
+beat_trigger = (beat_phase < last_beat_phase);
+
+// increment beat counter
+total_beats += beat_inc_sample;
+
+////////////////////////////////////////////////////////////
+// @gfx
+////////////////////////////////////////////////////////////
+
+@gfx
+
+// ==================================================
+// FUNCTIONS (must be defined before executable code)
+// ==================================================
+function midi_to_key(m)
+(
+    octave = floor(m / 12) - 1;
+    idx = m % 12;
+
+    #note = "C";
+    idx == 1  ? #note = "C#";
+    idx == 2  ? #note = "D";
+    idx == 3  ? #note = "D#";
+    idx == 4  ? #note = "E";
+    idx == 5  ? #note = "F";
+    idx == 6  ? #note = "F#";
+    idx == 7  ? #note = "G";
+    idx == 8  ? #note = "G#";
+    idx == 9  ? #note = "A";
+    idx == 10 ? #note = "A#";
+    idx == 11 ? #note = "B";
+
+    sprintf(#key, "%s%d", #note, octave);
+    #key;
+);
+
+//----------------------------------------------------------
+// BACKGROUND
+//----------------------------------------------------------
+gfx_r = 0.05; gfx_g = 0.05; gfx_b = 0.08;
+gfx_rect(0,0,gfx_w,gfx_h);
+
+//----------------------------------------------------------
+// ALTITUDE SCALAR
+//----------------------------------------------------------
+alt_scalar = gfx_h / 600;
+alt_scalar < 0.5 ? alt_scalar = 0.5;
+alt_scalar > 1.5 ? alt_scalar = 1.5;
+
+//----------------------------------------------------------
+// GEOMETRY
+//----------------------------------------------------------
+
+wave_margin_left   = 60;
+wave_margin_right  = 20;
+wave_left          = wave_margin_left;
+wave_right         = gfx_w - wave_margin_right;
+wave_width         = wave_right - wave_left;
+
+wave_margin_bottom = 100 * alt_scalar;
+wave_margin_top    = (80 * alt_scalar) + 24;   //compress waveform by ~1/4 inch
+wave_height        = gfx_h - wave_margin_bottom - wave_margin_top;
+wave_bottom        = gfx_h - wave_margin_bottom;
+wave_top           = wave_bottom - wave_height;
+
+//----------------------------------------------------------
+// AXES
+//----------------------------------------------------------
+gfx_set(0.9, 0.9, 0.9, 1.0);   // restore full opacity + light axis color
+
+gfx_setfont(1,"Arial",18 * alt_scalar);
+
+// X-axis ticks
+num_xticks = 5;
+i = 0;
+(
+loop(num_xticks+1,
+  frac = i/num_xticks;
+  x = wave_left + frac*wave_width;
+  gfx_line(x, wave_bottom-7, x, wave_bottom+7);
+  sprintf(#buf,"%.2f",frac);
+  gfx_x = x - 16; gfx_y = wave_bottom + 10;
+  gfx_drawstr(#buf);
+  i += 1;
+)
+);
+
+// Y-axis ticks
+gfx_setfont(1,"Arial",22 * alt_scalar);
+num_ticks = 4;
+i = 0;
+loop(num_ticks+1,
+(
+  frac = i/num_ticks;
+  y = wave_bottom - frac*wave_height;
+  gfx_line(wave_left-7, y, wave_left+7, y);
+  val = (frac*2 - 1);
+  sprintf(#buf,"%.1f",val);
+  gfx_x = wave_left - 40; gfx_y = y - 10;
+  gfx_drawstr(#buf);
+  i += 1;
+)
+);
+
+//----------------------------------------------------------
+// WaveBlendMIDIgen5 Title (light gold‑bronze)
+//----------------------------------------------------------
+
+gfx_setfont(1, "Arial", 21.6 * alt_scalar);   // 20% larger than dashboard headers
+
+// Light gold‑bronze color
+gfx_set(0.90, 0.75, 0.35, 1.0);
+
+// Position: a few pixels above the X‑axis scale numbers
+title_y = wave_bottom - (28 * alt_scalar);
+
+#title = "WaveBlendMIDI Gen5  by  Scott Feltenberg";
+
+// Center horizontally
+gfx_measurestr(#title, tw, th);
+title_x = (gfx_w - tw) * 0.5;
+
+gfx_x = title_x;
+gfx_y = title_y;
+gfx_drawstr(#title);
+
+
+//----------------------------------------------------------
+// DISPLAY RESOLUTION + ZOOM
+//----------------------------------------------------------
+display_resolution = 256;
+
+zoom_cycles = base_freq;
+zoom_cycles > 64 ? zoom_cycles = 64;
+
+zoom_samples = zoom_cycles * 256;
+zoom_samples > 16384 ? zoom_samples = 16384;
+
+//----------------------------------------------------------
+// CONVEYOR PHASE UPDATE
+//----------------------------------------------------------
+wave_conveyor_speed != 0 ? (
+  conveyor_phase += wave_conveyor_speed * 256;
+  conveyor_phase >= 16384 ? conveyor_phase -= 16384;
+  conveyor_phase < 0     ? conveyor_phase += 16384;
+);
+
+//----------------------------------------------------------
+// FRAME-LEVEL RAINBOW HUE ENGINE  <--- PUT IT RIGHT HERE
+//----------------------------------------------------------
+hue += 0.12 + ph*0.25;
+hue > 1 ? hue -= 1;
+
+//----------------------------------------------------------
+// DRAW CONTINUOUS ABC WAVEFORM
+//----------------------------------------------------------
+gfx_set(0.2,0.9,0.2,1);
+
+prev_x = -1;
+prev_y = -1;
+
+j = 0;
+loop(wave_width,
+  frac = j / max(wave_width - 1, 1);
+  paint_offset = frac * zoom_samples;
+
+  idx = floor(conveyor_phase + paint_offset);
+  idx >= 16384 ? idx -= 16384;
+  idx < 0 ? idx += 16384;
+
+  v = all64c_samples[idx];
+
+  // --- NEW: vertical zoom + vertical offset ---
+  v *= amplitude_gain;
+  v += y_axis_shift;
+
+  // --- normalization after scaling/shift ---
+  v_norm = (v + 1) * 0.5;
+  v_norm = max(min(v_norm, 1), 0);
+
+  // --- convert normalized value to screen Y ---
+  y = wave_top + (1 - v_norm) * wave_height;
+
+  // --- boundary clamps ---
+  y < wave_top    ? y = wave_top;
+  y > wave_bottom ? y = wave_bottom;
+
+  x = wave_left + frac * wave_width;
+  
+  // ----------------------------------------------------------
+  // ABC dot modes: DotGaussian / DotNebula / DotCycleBurst
+  // ----------------------------------------------------------
+  
+  op_abc == ABC_DOTGAUSSIAN ? (
+    // 50% more dispersion
+    gauss = (rand() - 0.5) * (22.5 * alt_scalar);
+    gfx_x = x;
+    gfx_y = y + gauss;
+
+    // DotGaussian — LED‑pixel circles with +20% brightness
+    rainbow_rgb(hue);
+
+    // core brightness (slightly boosted)
+    gfx_set(r, g, b, 0.85);
+
+    // +20% density → 4 micro‑dots (radius 1)
+    loop(4,
+        dx = (rand() - 0.5) * 1.0;   // tighter jitter for brightness
+        dy = (rand() - 0.5) * 1.0;
+        gfx_circle(gfx_x + dx, gfx_y + dy, 1, 1);
+    );
+
+    // glow pass — radius 2, alpha 0.30 (was 0.25)
+    gfx_set(r, g, b, 0.30);
+    loop(2,
+        dx2 = (rand() - 0.5) * 1.6;   // tighter glow overlap
+        dy2 = (rand() - 0.5) * 1.6;
+        gfx_circle(gfx_x + dx2, gfx_y + dy2, 2, 1);
+    );
+
+) :
+  
+op_abc == ABC_DOTNEBULA ? (
+    // Wider fog dispersion
+    gauss = (rand() - 0.5) * (30 * alt_scalar);
+    gfx_x = x;
+    gfx_y = y + gauss;
+
+        // DotNebula — fog bloom with balanced brightness (−10%)
+    rainbow_rgb(hue);
+    gfx_set(r, g, b, 0.675);   // was 0.75
+
+    // 3‑dot fog cluster (unchanged)
+    gfx_rect(gfx_x - 1, gfx_y - 1, 2, 2);
+    gfx_rect(gfx_x,     gfx_y,     2, 2);
+    gfx_rect(gfx_x + 1, gfx_y + 1, 2, 2);
+   
+) :
+
+// ----------------------------------------------------------
+// ABC dot modes: DotGaussian / DotNebula / DotCycleBurst
+// ----------------------------------------------------------
+
+op_abc == ABC_DOTCYCLEBURST ? (
+
+    // ======================================================
+    //  CYCLEBURST CRISPNESS CONTROL PANEL (Tweakable Levers)
+    // ======================================================
+
+    // 1. Jitter radius (was ±23) — lower = sharper
+    cycleburst_jitter = 18;          // ★ your choice
+
+    // 2. Core dot radius (was 3) — smaller = sharper
+    cycleburst_core_r = 4;          // ★ your choice
+
+    // 3. Micro‑dot radius (adds crisp anchor)
+    cycleburst_micro_r = 2;         // ★ your choice
+
+    // 4. Core alpha (was 0.69) — higher = harder edges
+    cycleburst_alpha = 0.73;        // ★ your choice
+
+    // 5. Burst dot radius model (optional)
+    //    If you want to disable medium/large dots entirely,
+    //    set cycleburst_r_tiny_only = 1.
+    cycleburst_r_tiny_only = 0;     // ★ 0 = keep model, 1 = tiny only
+
+
+    // ======================================================
+    //  CORE GEOMETRY (with reduced jitter)
+    // ======================================================
+
+    gauss_x = (rand() - 0.5) * (cycleburst_jitter * alt_scalar);
+    gauss_y = (rand() - 0.5) * (cycleburst_jitter * alt_scalar);
+
+    gfx_x = x + gauss_x;
+    gfx_y = y + gauss_y;
+
+
+    // ======================================================
+    //  CORE COLOR (with sharper alpha)
+    // ======================================================
+
+    rainbow_rgb(hue);
+    gfx_set(r, g, b, cycleburst_alpha);
+
+
+    // ======================================================
+    //  BURST DOTS (on phase wrap)
+    // ======================================================
+
+    (phase < prev_phase) ? (
+
+        loop(8,
+
+            // Burst jitter uses same crispness lever
+            bx = gfx_x + (rand() - 0.5) * cycleburst_jitter;
+            by = gfx_y + (rand() - 0.5) * cycleburst_jitter;
+
+            // Hue jitter
+            h2 = hue + rand()*0.12;
+            h2 > 1 ? h2 -= 1;
+
+            rainbow_rgb(h2);
+            gfx_set(r, g, b, cycleburst_alpha);
+
+            // Radius model — controlled by crispness lever
+            rsize = rand();
+
+            dot_r =
+                cycleburst_r_tiny_only ? 3 : (
+                    rsize < 0.995 ? 3 :     // tiny (99.5%)
+                    rsize < 0.998 ? 5 :     // medium (0.3%)
+                                     7      // large (0.2%)
+                );
+
+            gfx_circle(bx, by, dot_r, 1);
+        );
+    );
+
+
+    // ======================================================
+    //  CORE DOT (crisper radius)
+    // ======================================================
+
+    gfx_circle(gfx_x, gfx_y, cycleburst_core_r, 1);
+
+
+    // ======================================================
+    //  MICRO‑DOT (sharp anchor)
+    // ======================================================
+
+    rainbow_rgb(hue);
+    gfx_set(r, g, b, 1);  // micro‑dot always full alpha for crispness
+    gfx_circle(gfx_x, gfx_y, cycleburst_micro_r, 1);
+
+
+) : (
+    prev_x >= 0 ? gfx_line(prev_x, prev_y, x, y);
+);
+
+// Maintain continuity
+prev_x = x;
+prev_y = y;
+
+j += 1;
+
+);
+
+//----------------------------------------------------------
+// MIDI BAR DISPLAY (+25% height)
+//----------------------------------------------------------
+bar_area_top    = wave_bottom + 40;
+bar_area_bottom = gfx_h - 5;
+bar_area_height = bar_area_bottom - bar_area_top;
+
+bar_width = wave_width / max(slice_count,1);
+
+i = 0;
+loop(slice_count,
+
+  slice_count > 1 ? (
+    slice_frac = i / (slice_count - 1);
+  ) : (
+    slice_frac = 0;
+  );
+
+  // per-slice conveyor offset based on zoom
+  slice_pos_norm = slice_frac * zoom_samples;
+
+  idx = floor(conveyor_phase + slice_pos_norm);
+  idx >= 16384 ? idx -= 16384;
+  idx < 0 ? idx += 16384;
+
+  v = (all64c_samples[idx] * amplitude_gain) + y_axis_shift;
+  slice_norm = max(v, 0);
+  slice_norm = min(slice_norm, 1);
+
+unified_midi_val[i] = floor(slice_norm * 127);
+
+  bar_frac = slice_norm;
+
+  bar_left  = wave_left + (i * bar_width);
+  bar_right = bar_left + bar_width - 2;
+
+  bar_top = bar_area_bottom - (bar_frac * (bar_area_height * 0.825));
+
+  // RESTORED: per-slice MIDI buffer for RR
+
+  gfx_r = 0.2; gfx_g = 0.6; gfx_b = 0.9;
+  gfx_rect(bar_left, bar_top, bar_right - bar_left, bar_area_bottom - bar_top);
+
+  gfx_setfont(1,"Arial",16 * alt_scalar);
+  
+  // --- ACTIVE MIDI BAR HIGHLIGHT ---
+  i == active_slice ? (
+      gfx_r = 0.95; gfx_g = 0.45; gfx_b = 0.10; gfx_a = 0.35;
+      gfx_rect(bar_left, bar_top, bar_right - bar_left, bar_area_bottom - bar_top);
+  );
+  
+  gfx_r = gfx_g = 1; gfx_b = 0;
+
+     // --- ACTIVE MIDI BAR GLOW (PURPLE) ---
+  i == active_slice ? (
+      // Outer glow halo (soft purple)
+      gfx_r = 0.60; gfx_g = 0.20; gfx_b = 0.90; gfx_a = 0.25;
+      gfx_rect(bar_left - 2, bar_top - 2,
+               (bar_right - bar_left) + 4,
+               (bar_area_bottom - bar_top) + 4);
+
+      // Inner bright purple core
+      gfx_r = 0.95; gfx_g = 0.40; gfx_b = 1.00; gfx_a = 0.80;
+      gfx_rect(bar_left, bar_top,
+               bar_right - bar_left,
+               bar_area_bottom - bar_top);
+  );
+ 
+  sprintf(#mnum, "%d", unified_midi_val[i]);
+  gfx_measurestr(#mnum, num_w, num_h);
+
+  num_x = bar_left + (bar_width - num_w) * 0.5;
+  num_y = bar_area_top - num_h - (-10 * alt_scalar);
+
+  gfx_x = num_x; gfx_y = num_y;
+  gfx_drawstr(#mnum);
+
+  i += 1;
+);
+
+
+//----------------------------------------------------------
+// NEW GEN5 DASHBOARD (drop‑in patch)
+//----------------------------------------------------------
+
+// Title + metric font/color helpers
+gfx_setfont(1, "Arial", 18 * alt_scalar);
+gfx_set(0.90, 0.20, 0.60, 1.0);   // bright gold-yellow
+
+gfx_x = 20; 
+gfx_y = 8;
+
+//----------------------------------------------------------
+// GEN5 DASHBOARD VALUE WIRING (GFX-side computation)
+//----------------------------------------------------------
+
+// Safety: ensure slice_count >= 1
+slice_count < 1 ? slice_count = 1;
+
+// Compute slice RMS + entropy directly from conveyor
+n = 256 / slice_count;
+start = active_slice * n;
+
+sum = 0;
+ent = 0;
+
+prev = all64c_samples[start];
+
+i = 0;
+loop(n,
+    v = all64c_samples[start + i];
+    sum += v*v;
+
+    i > 0 ? (
+        ent += abs(v - prev);
+        prev = v;
+    );
+
+    i += 1;
+);
+
+slice_rms     = sqrt(sum / n);
+slice_entropy = ent;
+
+// Samples per slice
+samples_per_slice = n;
+
+// Active slice MIDI value
+active_midi_val = unified_midi_val[active_slice];
+
+// CLT Peak → MIDI#
+clt_peak_midi = floor(cltp * 127);
+
+// PDF velocity factor
+pdf_velo_factor = pdf_note_domain(cltp);
+
+gfx_setfont(1, "Arial", 18 * alt_scalar);
+gfx_set(0.85, 0.20, 0.60, 1.0);   // red-purple heading
+gfx_x = 90;
+gfx_drawstr("WAVE → MIDI SLICING");
+
+gfx_setfont(1, "Arial", 14 * alt_scalar);
+gfx_set(0.85, 0.85, 0.85, 1.0);   // soft bright gray
+
+gfx_x = 90;
+gfx_y += 18 * alt_scalar;
+gfx_printf("Cycle Counter: %d", cycle_idx);
+
+gfx_x = 90;
+gfx_y += 18 * alt_scalar;
+gfx_printf("Slice Energy (RMS): %.3f", slice_rms);
+
+gfx_x = 90;
+gfx_y += 18 * alt_scalar;
+gfx_printf("Slice Entropy: %.3f", slice_entropy);
+
+gfx_x = 90;
+gfx_y += 18 * alt_scalar;
+gfx_printf("Samples Per Slice: %d", samples_per_slice);
+
+gfx_x = 90;
+gfx_y += 18 * alt_scalar;
+gfx_printf("Active Slice MIDI# %d", unified_midi_val[active_slice]);
+
+//----------------------------------------------------------
+// RANGE + ROUND ROBIN BLOCK
+//----------------------------------------------------------
+
+// RANGE + ROUND ROBIN
+gfx_setfont(1, "Arial", 18 * alt_scalar);
+gfx_set(0.00, 0.95, 0.95, 1.0);   // bright teal
+gfx_x = 340;
+gfx_y = 8;
+gfx_drawstr("RANGE + ROUND ROBIN");
+
+gfx_setfont(1, "Arial", 14 * alt_scalar);
+gfx_set(0.85, 0.85, 0.85, 1.0);
+
+// Child items aligned
+gfx_x = 340;
+gfx_y += 18 * alt_scalar;
+gfx_printf("MIDI Range: %d – %d", range_note_min, range_note_max);
+
+gfx_x = 340;
+gfx_y += 18 * alt_scalar;
+gfx_printf("Note Length Range: %dms – %dms", note_len_min, note_len_max);
+
+note_len_min = range_note_ms_min;
+note_len_max = range_note_ms_max;
+
+gfx_x = 340;
+gfx_y += 18 * alt_scalar;
+gfx_printf("RR Index: %d", rr_index);
+
+gfx_x = 340;
+gfx_y += 18 * alt_scalar;
+gfx_printf("RR Note Out: %d", rr_note_out);
+
+gfx_x = 340;
+gfx_y += 18 * alt_scalar;
+gfx_printf("Beat Count: %d", floor(total_beats));
+
+//----------------------------------------------------------
+// ARP (WSM‑POW Note Dispersion)
+//----------------------------------------------------------
+
+// ARP → WSM‑POW Note Dispersion
+gfx_setfont(1, "Arial", 18 * alt_scalar);
+gfx_set(0.90, 0.45, 0.05, 1.0);   // burnt orange
+gfx_x = 580;
+gfx_y = 8;
+gfx_drawstr("ARP→WSM‑POW Note Dispersion");
+
+gfx_setfont(1, "Arial", 14 * alt_scalar);
+gfx_set(0.85, 0.85, 0.85, 1.0);
+
+// Child items aligned
+gfx_x = 580;
+gfx_y += 18 * alt_scalar;
+gfx_printf("Final Note: %d", final_note);
+
+gfx_x = 580;
+gfx_y += 18 * alt_scalar;
+gfx_printf("Frequency: %.2f Hz", final_freq);
+
+gfx_x = 580;
+gfx_y += 18 * alt_scalar;
+gfx_printf("Key: %s", midi_to_key(final_note));
+
+gfx_x = 580;
+gfx_y += 18 * alt_scalar;
+gfx_printf("Note Gate Length: %d ms", final_gate_ms);
+
+gfx_x = 580;
+gfx_y += 18 * alt_scalar;
+gfx_printf("BPM: %.2f", bpm);
+
+//----------------------------------------------------------
+// VELOCITY ENGINE (Piece‑Wise PDF Dispersion)
+//----------------------------------------------------------
+
+// VELOCITY ENGINE → Piece‑Wise PDF Dispersion
+gfx_setfont(1, "Arial", 18 * alt_scalar);
+gfx_set(1.00, 0.75, 0.55, 1.0);   // peach
+gfx_x = 890;
+gfx_y = 8;
+gfx_drawstr("VELOCITY ENGINE→Piece‑Wise PDF");
+
+gfx_setfont(1, "Arial", 14 * alt_scalar);
+gfx_set(0.85, 0.85, 0.85, 1.0);
+
+// Child items aligned
+gfx_x = 890;
+gfx_y += 18 * alt_scalar;
+gfx_printf("CLT Peak MIDI#: %d", floor(cltp));
+
+gfx_x = 890;
+gfx_y += 18 * alt_scalar;
+gfx_printf("Base Velocity: %d", active_midi_val);
+
+gfx_x = 890;
+gfx_y += 18 * alt_scalar;
+gfx_printf("PDF Velocity Factor: %.3f", pdf_velo_factor);
+
+gfx_x = 890;
+gfx_y += 18 * alt_scalar;
+gfx_printf("Final Velocity: %d", clt_velo);
+
+//----------------------------------------------------------
+// WSM‑POW DETAILS (new heading section)
+//----------------------------------------------------------
+
+gfx_setfont(1, "Arial", 18 * alt_scalar);
+gfx_set(0.00, 1.00, 0.00, 1.0);   // neon green
+gfx_x = 1220;    // right of velocity section
+gfx_y = 8;
+gfx_drawstr("WSM‑POW DETAILS");
+
+gfx_setfont(1, "Arial", 14 * alt_scalar);
+gfx_set(0.85, 0.85, 0.85, 1.0);
+
+// Child items aligned
+gfx_x = 1220;
+gfx_y += 18 * alt_scalar;
+gfx_printf("weight: %.3f", weight);
+
+gfx_x = 1220;
+gfx_y += 18 * alt_scalar;
+gfx_printf("inverse_weight: %.3f", inverse_weight);
+
+gfx_x = 1220;
+gfx_y += 18 * alt_scalar;
+gfx_printf("cltp: %.3f", cltp);
+
+gfx_x = 1220;
+gfx_y += 18 * alt_scalar;
+gfx_printf("rr_note_out: %d", rr_note_out);
+
+gfx_x = 1220;
+gfx_y += 18 * alt_scalar;
+gfx_printf("rand_w: %.3f", rand_w);
+
+gfx_x = 1220;
+gfx_y += 18 * alt_scalar;
+gfx_printf("pow: %.3f", pow);
+
+gfx_x = 1220;
+gfx_y += 18 * alt_scalar;
+gfx_printf("rr_share: %.3f", rr_share);
+
+gfx_x = 1220;
+gfx_y += 18 * alt_scalar;
+gfx_printf("cltp_share: %.3f", cltp_share);
+
+gfx_x = 1220;
+gfx_y += 18 * alt_scalar;
+gfx_printf("rand_share: %.3f", rand_share);
+
+gfx_x = 1220;
+gfx_y += 18 * alt_scalar;
+gfx_printf("damped_sum: %.3f", damped_share_sum);
+
+gfx_x = 1220;
+gfx_y += 18 * alt_scalar;
+gfx_printf("Final Note=%d", final_note);
+
+//----------------------------------------------------------
+// MIDI LABEL + BASELINE
+//----------------------------------------------------------
+gfx_setfont(1,"Arial",14 * alt_scalar);
+gfx_r = gfx_g = gfx_b = 0.9;
+gfx_x = wave_left - 50; gfx_y = bar_area_top + 4;
+gfx_drawstr("MIDI");
+
+gfx_r = gfx_g = gfx_b = 0.85;
+gfx_line(wave_left, bar_area_bottom, wave_right, bar_area_bottom);
+
+
+  gfx_y += 96;   // drop RR/RMA/ARP meters down one inch
+
+//----------------------------------------------------------
+// 8. Output Routing handled by Output Mode Functions elsewhere.
+//----------------------------------------------------------
+
